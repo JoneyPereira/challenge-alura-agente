@@ -3,6 +3,24 @@
 Este roteiro usa uma VM Ubuntu Ampere A1 (`linux/arm64`) e expõe a API na porta
 8000 para a demonstração. A disponibilidade da forma Always Free varia por região.
 
+## 0. Antes de provisionar
+
+Valide o build ARM64 na sua máquina, antes de gastar tempo com a VM:
+
+```bash
+docker build --platform linux/arm64 -t assistente-rag-split-payment:local .
+```
+
+`faiss-cpu` publica wheel `abi3` para `manylinux_2_28_aarch64`, compatível com a
+imagem `python:3.11-slim`. Se uma versão futura deixar de publicá-la, o build
+falha aqui e não no meio do deploy.
+
+Confirme também que os modelos configurados existem para a sua chave:
+
+```bash
+python -m src.check_models
+```
+
 ## 1. Criar a VM
 
 Na região principal da tenancy:
@@ -34,7 +52,8 @@ GOOGLE_API_KEY=<chave-gemini>
 DEMO_API_KEY=<chave-longa-e-aleatoria>
 ```
 
-Uma chave de demonstração pode ser gerada com `openssl rand -hex 32`.
+Uma chave de demonstração pode ser gerada com `openssl rand -hex 32`. Restrinja a
+leitura do arquivo com `chmod 600 .env`.
 
 ## 3. Build, ingestão e inicialização
 
