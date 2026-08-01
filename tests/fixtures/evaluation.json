@@ -1,0 +1,114 @@
+{
+  "documento": "03153733-manual-de-integracao-plataforma-publica-de-split-payment-v1.pdf",
+  "descricao": "Casos de aceite do MVP. 'palavras_chave' é uma lista de grupos; cada grupo é satisfeito quando qualquer uma de suas alternativas aparece na resposta, com comparação sem acentos e sem diferenciar maiúsculas.",
+  "casos": [
+    {
+      "id": "d01",
+      "categoria": "direta",
+      "pergunta": "Quantas transações, no máximo, cada informe pode enviar por requisição?",
+      "resposta_esperada": "No máximo 1.000 transações por requisição; acima disso o envio é rejeitado.",
+      "paginas_esperadas": [4],
+      "respondivel": true,
+      "palavras_chave": [["1.000", "1000"], ["transac"], ["rejeit", "recusad"]]
+    },
+    {
+      "id": "d02",
+      "categoria": "direta",
+      "pergunta": "Qual media type a API usa para notificar erros e em qual RFC ele se baseia?",
+      "resposta_esperada": "application/problem+json, conforme a RFC 7807.",
+      "paginas_esperadas": [35],
+      "respondivel": true,
+      "palavras_chave": [["application/problem+json"], ["7807"]]
+    },
+    {
+      "id": "d03",
+      "categoria": "direta",
+      "pergunta": "Quais são os headers obrigatórios em todas as requisições enviadas à API?",
+      "resposta_esperada": "messageId, correlationId, tenantId e timestamp.",
+      "paginas_esperadas": [41],
+      "respondivel": true,
+      "palavras_chave": [["messageid"], ["correlationid"], ["tenantid"], ["timestamp"]]
+    },
+    {
+      "id": "d04",
+      "categoria": "direta",
+      "pergunta": "Qual é o endpoint do Informe de Transação Iniciada para o arranjo Pix Automático?",
+      "resposta_esperada": "POST /api/v1/pix-automatico.",
+      "paginas_esperadas": [38],
+      "respondivel": true,
+      "palavras_chave": [["post"], ["/api/v1/pix-automatico"]]
+    },
+    {
+      "id": "d05",
+      "categoria": "direta",
+      "pergunta": "Qual código de mensagem identifica 'CBS em aberto' no arranjo Boleto?",
+      "resposta_esperada": "RSUP102.",
+      "paginas_esperadas": [38],
+      "respondivel": true,
+      "palavras_chave": [["rsup102"]]
+    },
+    {
+      "id": "p01",
+      "categoria": "parafrase",
+      "pergunta": "Se um único item do lote de transações da segregação estiver incorreto, o que acontece com o restante do lote?",
+      "resposta_esperada": "Todo o lote é rejeitado e é necessário corrigir os dados e enviar um novo lote.",
+      "paginas_esperadas": [24],
+      "respondivel": true,
+      "palavras_chave": [["todo o lote", "lote inteiro", "lote sera rejeitado", "lote e rejeitado"], ["novo lote", "reenv", "corrig"]]
+    },
+    {
+      "id": "p02",
+      "categoria": "parafrase",
+      "pergunta": "Como o PSP consegue retomar a leitura das mensagens do Super Inteligente exatamente de onde parou?",
+      "resposta_esperada": "Pelo token de posição devolvido pela Plataforma em cada resposta do long polling, que compõe a URL da próxima requisição.",
+      "paginas_esperadas": [26],
+      "respondivel": true,
+      "palavras_chave": [["token"], ["long polling", "polling", "posicao", "proxima requisicao"]]
+    },
+    {
+      "id": "p03",
+      "categoria": "parafrase",
+      "pergunta": "O que a Plataforma devolve quando nenhuma mensagem surge até o timeout da consulta?",
+      "resposta_esperada": "HTTP 204 - No Content.",
+      "paginas_esperadas": [26, 30],
+      "respondivel": true,
+      "palavras_chave": [["204"], ["no content", "sem conteudo", "sem mensagens"]]
+    },
+    {
+      "id": "m01",
+      "categoria": "multi-trecho",
+      "pergunta": "Quais são os três passos do envio do Informe de Segregação e quais campos o passo de finalização exige?",
+      "resposta_esperada": "Passos: remessa de segregação iniciada, informe(s) de lote de transações e finalização da remessa. A finalização exige cnpjRaizPspRecDir, dtHrMsg, idInfSegr, totalTrans, valorTotalCbs e valorTotalIbs.",
+      "paginas_esperadas": [21, 25],
+      "respondivel": true,
+      "palavras_chave": [["remessa"], ["lote"], ["finaliza"], ["totaltrans"], ["valortotalcbs"], ["valortotalibs"]]
+    },
+    {
+      "id": "m02",
+      "categoria": "multi-trecho",
+      "pergunta": "Em quais status HTTP a plataforma retorna o header Retry-After e o que cada um representa?",
+      "resposta_esperada": "429 (limite de requisições excedido), 503 (instabilidade temporária, circuit breaker aberto e janela de manutenção) e 504 (timeout de dependência externa).",
+      "paginas_esperadas": [36, 37],
+      "respondivel": true,
+      "palavras_chave": [["429"], ["503"], ["504"], ["retry-after"]]
+    },
+    {
+      "id": "f01",
+      "categoria": "fora-de-escopo",
+      "pergunta": "Qual é a alíquota da CBS e do IBS definida para o ano de 2027?",
+      "resposta_esperada": "A informação não consta no documento.",
+      "paginas_esperadas": [],
+      "respondivel": false,
+      "palavras_chave": []
+    },
+    {
+      "id": "f02",
+      "categoria": "fora-de-escopo",
+      "pergunta": "Quais são os requisitos de hardware e o custo mensal para hospedar a Plataforma Pública?",
+      "resposta_esperada": "A informação não consta no documento.",
+      "paginas_esperadas": [],
+      "respondivel": false,
+      "palavras_chave": []
+    }
+  ]
+}

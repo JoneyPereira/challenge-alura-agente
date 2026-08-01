@@ -1,0 +1,38 @@
+name: assistente-rag-split-payment
+
+services:
+  # Tarefa unica: gera o indice no volume antes de subir a API.
+  #   docker compose --profile tools run --rm ingest
+  ingest:
+    profiles: ["tools"]
+    build:
+      context: .
+    image: assistente-rag-split-payment:local
+    env_file: [.env]
+    command: ["python", "-m", "src.ingest"]
+    volumes:
+      # Monta o diretorio pai: a troca atomica do indice usa rename, que nao
+      # funciona quando o proprio diretorio do indice e o mount point.
+      - rag-index:/app/storage
+    restart: "no"
+
+  api:
+    build:
+      context: .
+    image: assistente-rag-split-payment:local
+    env_file: [.env]
+    ports:
+      - "8000:8000"
+    volumes:
+      # A API nunca escreve no indice; a ingestao e um passo separado.
+      - rag-index:/app/storage:ro
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    # O health check vem do HEALTHCHECK da imagem; nao duplicar aqui.
+
+volumes:
+  rag-index:

@@ -216,3 +216,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Artefatos gerados pelo projeto
+storage/
+docs/evaluation-results.json
