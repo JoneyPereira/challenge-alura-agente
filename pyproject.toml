@@ -3,7 +3,7 @@ name = "assistente-rag-split-payment"
 version = "0.1.0"
 description = "API RAG que responde perguntas sobre o Manual de Integracao da Plataforma Publica de Split Payment"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 license = { file = "LICENSE" }
 
 dependencies = [
@@ -45,7 +45,7 @@ source = ["src"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]

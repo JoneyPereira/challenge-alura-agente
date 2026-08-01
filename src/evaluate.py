@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from src.config import PROJECT_ROOT, Settings, get_settings
-from src.providers import GeminiEmbedder, GeminiTextGenerator, ProviderError
+from src.providers import GeminiEmbedder, GeminiTextGenerator, ProviderError, RetryPolicy
 from src.rag import RagService
 from src.vectorstore import VectorIndex, VectorIndexError
 
@@ -33,6 +33,10 @@ RESULTADOS_PADRAO = PROJECT_ROOT / "docs" / "evaluation-results.json"
 
 MIN_FONTE_CORRETA = 0.90
 MIN_RESPOSTA_CORRETA = 0.85
+
+# Espera entre casos. A avaliação dispara doze perguntas em sequência e o free
+# tier do Gemini limita requisições por minuto; sem pausa a corrida termina em 429.
+PAUSA_PADRAO = 6.0
 
 
 def normalizar(texto: str) -> str:
@@ -250,17 +254,24 @@ def executar(
     casos_path: Path = CASOS_PADRAO,
     relatorio_path: Path = RELATORIO_PADRAO,
     resultados_path: Path = RESULTADOS_PADRAO,
+    pausa: float = 0.0,
 ) -> dict:
     """Roda a avaliação completa e grava os artefatos."""
     if servico is None:
+        politica = RetryPolicy.batch(settings)
         index = VectorIndex.load(settings.index_path)
         servico = RagService(
-            index, GeminiEmbedder(settings), GeminiTextGenerator(settings), settings
+            index,
+            GeminiEmbedder(settings, retry=politica),
+            GeminiTextGenerator(settings, retry=politica),
+            settings,
         )
 
     casos = carregar_casos(casos_path)
     resultados: list[Resultado] = []
-    for caso in casos:
+    for posicao, caso in enumerate(casos):
+        if posicao and pausa > 0:
+            time.sleep(pausa)
         resultado = avaliar_caso(servico, caso)
         logger.info(
             "%s (%s): %s em %d ms",
@@ -307,6 +318,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--casos", type=Path, default=CASOS_PADRAO)
     parser.add_argument("--relatorio", type=Path, default=RELATORIO_PADRAO)
     parser.add_argument("--resultados", type=Path, default=RESULTADOS_PADRAO)
+    parser.add_argument(
+        "--pausa",
+        type=float,
+        default=PAUSA_PADRAO,
+        help="segundos de espera entre casos, para não estourar a cota por minuto",
+    )
     args = parser.parse_args(argv)
 
     settings = get_settings()
@@ -318,6 +335,7 @@ def main(argv: list[str] | None = None) -> int:
             casos_path=args.casos,
             relatorio_path=args.relatorio,
             resultados_path=args.resultados,
+            pausa=args.pausa,
         )
     except (VectorIndexError, ProviderError) as exc:
         logger.error("%s", exc)

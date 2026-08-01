@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # Imagem multi-stage. O runtime nao contem toolchain de build nem segredos.
-ARG PYTHON_VERSION=3.11
+# 3.12 e o piso real: numpy 2.5.1 exige >=3.12 e nao publica wheel para cp311.
+ARG PYTHON_VERSION=3.12
 
 FROM python:${PYTHON_VERSION}-slim AS builder
 

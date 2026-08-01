@@ -33,16 +33,22 @@ class Settings(BaseSettings):
     index_dir: Path = Path("storage/faiss")
 
     # Modelos. Confirme a disponibilidade com `python -m src.check_models`.
-    chat_model: str = "gemini-3.5-flash"
+    chat_model: str = "gemini-3.5-flash-lite"
     embedding_model: str = "gemini-embedding-2"
     embedding_dimensions: int | None = Field(default=None, ge=64)
 
     # Parâmetros de RAG
     chunk_size: int = Field(default=1000, ge=200, le=8000)
     chunk_overlap: int = Field(default=150, ge=0)
-    retrieval_k: int = Field(default=4, ge=1, le=20)
+    # k=10 veio da medição da Fase 5: com k=4 só 7 dos 10 casos respondíveis
+    # tinham todas as páginas esperadas entre os trechos recuperados.
+    retrieval_k: int = Field(default=10, ge=1, le=20)
     question_max_length: int = Field(default=1000, ge=10, le=4000)
     llm_timeout_seconds: float = Field(default=30.0, gt=0)
+
+    # Tentativas em falhas transitórias do provedor (cota, indisponibilidade).
+    # A ingestão e a avaliação usam uma política mais paciente que a da API.
+    provider_max_attempts: int = Field(default=3, ge=1, le=10)
 
     # Proteção do endpoint público
     rate_limit_requests: int = Field(default=30, ge=1)

@@ -16,7 +16,7 @@ import numpy as np
 
 from src.config import Settings, get_settings
 from src.documents import Chunk, DocumentError, file_sha256, load_pages, split_pages
-from src.providers import Embedder, GeminiEmbedder, ProviderError
+from src.providers import Embedder, GeminiEmbedder, ProviderError, RetryPolicy
 from src.vectorstore import Manifest, VectorIndex, VectorIndexError, load_manifest
 
 logger = logging.getLogger("src.ingest")
@@ -75,7 +75,7 @@ def ingest(
                 )
                 return None
 
-    embedder = embedder or GeminiEmbedder(settings)
+    embedder = embedder or GeminiEmbedder(settings, retry=RetryPolicy.batch(settings))
     logger.info("Gerando embeddings com %s...", settings.embedding_model)
     raw_vectors = embedder.embed_documents([chunk.text for chunk in chunks])
     vectors = np.asarray(raw_vectors, dtype="float32")

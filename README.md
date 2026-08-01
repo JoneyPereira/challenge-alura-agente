@@ -70,10 +70,10 @@ Duas decisões merecem destaque:
 
 | Camada | Tecnologia |
 |---|---|
-| Linguagem | Python 3.11+ (validado em 3.14) |
+| Linguagem | Python 3.12+ (validado em 3.14; imagem em 3.12) |
 | API | FastAPI + Uvicorn |
 | Chunking | `langchain-text-splitters` (`RecursiveCharacterTextSplitter`) |
-| LLM | Gemini `gemini-3.5-flash` via `langchain-google-genai` |
+| LLM | Gemini `gemini-3.5-flash-lite` via `langchain-google-genai` |
 | Embeddings | Gemini `gemini-embedding-2` |
 | Leitura do PDF | `pypdf` |
 | Vector store | `faiss-cpu` (IndexFlatIP com vetores normalizados) |
@@ -88,18 +88,23 @@ Versões fixadas em `requirements.txt` e `requirements-dev.txt`. O pacote
 descontinuação, e as únicas peças que viriam dele (loader de PDF e wrapper FAISS)
 são pequenas e ficam mais previsíveis implementadas no projeto.
 
-> **Modelos.** Os identificadores acima vêm do planejamento e ficam em variáveis de
-> ambiente. Confirme a disponibilidade antes de indexar e antes de cada deploy:
-> `python -m src.check_models` lista os modelos visíveis para a sua chave e aponta
-> se `CHAT_MODEL` e `EMBEDDING_MODEL` existem.
+> **Modelos.** Os identificadores ficam em variáveis de ambiente e foram
+> confirmados nesta chave em 2026-08-01. Confirme antes de indexar e antes de cada
+> deploy: `python -m src.check_models` lista os modelos visíveis para a sua chave e
+> aponta se `CHAT_MODEL` e `EMBEDDING_MODEL` existem. O planejamento previa
+> `gemini-3.5-flash`; o projeto usa o `flash-lite` pelos motivos registrados em
+> [Avaliação do RAG real](#avaliação-do-rag-real).
 
 ## Execução local
 
-Pré-requisitos: Python 3.11 ou superior e uma chave válida da Gemini API.
+Pré-requisitos: Python 3.12 ou superior e uma chave válida da Gemini API. O piso é
+3.12 porque `numpy==2.5.1` não publica wheel para cp311.
 
 ```bash
 python -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
+source .venv/bin/activate
+# Windows PowerShell: .venv\Scripts\Activate.ps1
+# Windows Git Bash / WSL: source .venv/Scripts/activate
 python -m pip install -r requirements.txt
 
 cp .env.example .env
@@ -110,6 +115,16 @@ Edite `.env` e informe pelo menos:
 ```dotenv
 GOOGLE_API_KEY=<sua-chave-gemini>
 DEMO_API_KEY=<uma-chave-longa-para-proteger-o-endpoint>
+```
+
+### Como Gerar uma Chave Longa
+
+Você pode gerar uma string segura de 64 caracteres (256 bits) direto no terminal:
+
+```txt
+Linux/Mac (OpenSSL): openssl rand -hex 32
+Python: python -c "import secrets; print(secrets.token_hex(32))"
+Node.js: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ```
 
 Confirme os modelos, gere o índice e suba a API:
@@ -160,18 +175,20 @@ não chama o LLM.
 curl -X POST http://localhost:8000/perguntar \
   -H 'Content-Type: application/json' \
   -H 'X-API-Key: <DEMO_API_KEY>' \
-  -d '{"pergunta":"Quantas transações cada informe pode enviar por requisição?"}'
+  -d '{"pergunta":"Qual media type a API usa para notificar erros e em qual RFC ele se baseia?"}'
 ```
+
+Resposta real da execução de 2026-08-01:
 
 ```json
 {
-  "resposta": "Cada informe pode enviar, no máximo, 1.000 transações por requisição.",
+  "resposta": "A API utiliza o media type application/problem+json, baseando-se em um objeto descrito na especificação técnica RFC 7807.",
   "fontes": [
     {
       "arquivo": "03153733-manual-de-integracao-plataforma-publica-de-split-payment-v1.pdf",
-      "pagina": 4,
-      "trecho": "OBS.: Cada informe poderá enviar, no máximo, 1.000 transações por requisição...",
-      "chunk_id": "03153733-manual-de-integracao-plataforma-p004-c000"
+      "pagina": 35,
+      "trecho": "Para notificar erros nas requisições ou problemas internos, a API utiliza um objeto baseado no padrão descrito na especificação técnica RFC 7807...",
+      "chunk_id": "03153733-manual-de-integracao-plataforma-p035-c003"
     }
   ]
 }
@@ -208,14 +225,15 @@ status e latência. O corpo da pergunta não é registrado.
 | `DEMO_API_KEY` | — | Chave exigida em `X-API-Key` (obrigatória) |
 | `DOCUMENT_PATH` | PDF em `data/` | Documento indexado |
 | `INDEX_DIR` | `storage/faiss` | Índice, trechos e manifesto |
-| `CHAT_MODEL` | `gemini-3.5-flash` | Modelo de resposta |
+| `CHAT_MODEL` | `gemini-3.5-flash-lite` | Modelo de resposta |
 | `EMBEDDING_MODEL` | `gemini-embedding-2` | Modelo de embeddings |
 | `EMBEDDING_DIMENSIONS` | — | Trunca o embedding, quando o modelo suporta |
 | `CHUNK_SIZE` | `1000` | Tamanho dos chunks |
 | `CHUNK_OVERLAP` | `150` | Sobreposição entre chunks |
-| `RETRIEVAL_K` | `4` | Trechos recuperados por pergunta |
+| `RETRIEVAL_K` | `10` | Trechos recuperados por pergunta |
 | `QUESTION_MAX_LENGTH` | `1000` | Limite efetivo da pergunta |
 | `LLM_TIMEOUT_SECONDS` | `30` | Timeout da chamada ao Gemini |
+| `PROVIDER_MAX_ATTEMPTS` | `3` | Tentativas em falha transitória do provedor |
 | `RATE_LIMIT_REQUESTS` | `30` | Requisições permitidas por janela/IP |
 | `RATE_LIMIT_WINDOW_SECONDS` | `60` | Tamanho da janela do limitador |
 | `LOG_LEVEL` | `INFO` | Nível de log |
@@ -236,9 +254,10 @@ python -m ruff format --check src tests
 python -m pytest --cov=src --cov-report=term-missing
 ```
 
-74 testes, cobrindo extração do PDF real, ingestão idempotente e troca atômica do
-índice, composição RAG, validação de citações e o contrato HTTP completo. Os
-provedores são simulados: nenhum teste consome chave ou chamada paga.
+87 testes, cobrindo extração do PDF real, ingestão idempotente e troca atômica do
+índice, composição RAG, validação de citações, política de retry do provedor e o
+contrato HTTP completo. Os provedores são simulados: nenhum teste consome chave ou
+chamada paga.
 
 ## Avaliação do RAG real
 
@@ -264,11 +283,64 @@ algum critério ficar abaixo do mínimo:
 | Citação em respostas que afirmam informação do documento | 100% |
 | Recusa correta nas perguntas fora do escopo | 100% |
 
-**Estado atual: a avaliação ainda não foi executada** — ela exige uma chave real
-da Gemini API. `docs/evaluation.md` traz as instruções e será sobrescrito na
-primeira execução. Os valores de `CHUNK_SIZE`, `CHUNK_OVERLAP` e `RETRIEVAL_K`
-continuam nos pontos de partida do planejamento (1000 / 150 / 4); qualquer ajuste
-deve ser registrado aqui junto com o resultado que o motivou.
+### Estado atual: executada em 2026-08-01, ainda sem corrida completa
+
+A avaliação foi executada contra a API real e revelou três defeitos, todos
+corrigidos. O relatório mais recente está em [docs/evaluation.md](docs/evaluation.md).
+
+O que a execução encontrou:
+
+- **Resposta do modelo era descartada.** `gemini-3.5-flash` devolve o conteúdo em
+  blocos e inclui o raciocínio entre eles. A extração concatenava tudo e o JSON da
+  resposta era montado junto com texto de raciocínio contendo chaves, o que fazia
+  o parser guloso casar um intervalo inválido e recusar a saída. Blocos de
+  raciocínio agora são ignorados e o JSON é localizado com o decodificador, não
+  com `{.*}`.
+- **A avaliação não terminava.** Sem backoff, o primeiro 429 derrubava todos os
+  casos seguintes. Há retry exponencial que respeita o `retryDelay` do servidor,
+  e uma pausa entre casos (`--pausa`, padrão 6 s).
+- **`k=4` era baixo demais.** Medindo o ranking de cada página esperada, apenas
+  7 dos 10 casos respondíveis tinham *todas* as páginas necessárias entre os
+  trechos recuperados. Com `k=10` são 9 de 10.
+
+Ajuste registrado: `RETRIEVAL_K` passou de **4 para 10**; `CHUNK_SIZE` e
+`CHUNK_OVERLAP` continuam em 1000 / 150 — uma varredura por 1000/150, 800/160 não
+alterou o recall.
+
+**O caso `d01` continua falhando e é uma limitação conhecida.** A pergunta pede um
+número ("no máximo 1.000 transações por requisição") cujo trecho existe no índice,
+na página 4, mas fica em 13º lugar: o chunk mistura a frase com descrições de
+fluxo, e a similaridade densa dilui o termo literal. Subir `k` para 14 resolveria
+esse caso, mas seria ajustar o parâmetro ao ranking de um caso do próprio conjunto
+de avaliação, colocando 19% do documento em cada prompt. A correção adequada é
+busca híbrida (densa + termos), fora do escopo deste MVP.
+
+**Falta uma corrida completa dos 12 casos.** A última execução (`flash-lite`,
+`k=10`) completou 8 casos, dos quais 7 passaram; os 4 restantes pararam por cota
+diária de embeddings. Reexecute com:
+
+```bash
+python -m src.evaluate
+```
+
+### Cotas do free tier que afetam a avaliação
+
+Medidas nesta chave, em 2026-08-01:
+
+| Recurso | Limite free tier |
+|---|---|
+| `gemini-embedding-2` | 100/minuto e **1000/dia** (cada texto do lote conta) |
+| `gemini-3.5-flash` | **20/dia** — insuficiente para os 12 casos com folga |
+| `gemini-3.5-flash-lite` | bem maior; é o padrão do projeto por isso |
+
+`CHAT_MODEL` passou a `gemini-3.5-flash-lite`: além da cota, ele respondeu em
+~1,5 s contra ~3,7 s do `flash`, com a mesma qualidade nos casos executados.
+Trocar `CHAT_MODEL` não exige reindexação; trocar `EMBEDDING_MODEL` exige.
+O `flash-lite` ignora `temperature`, então a saída não é estritamente determinística.
+
+Uma ingestão completa consome 74 requisições de embedding e a avaliação consome 12
+— o limite diário só aperta quando se varre parâmetros, que reindexa a cada
+configuração testada.
 
 ## Docker
 
@@ -295,8 +367,9 @@ Para validar a arquitetura de destino antes do deploy:
 docker build --platform linux/arm64 -t assistente-rag-split-payment:local .
 ```
 
-`faiss-cpu` publica wheel `abi3` para `manylinux_2_28_aarch64`, compatível com a
-imagem `python:3.11-slim` usada aqui.
+`faiss-cpu` publica wheel `abi3` (`cp310-abi3`) para `manylinux_2_28_aarch64`, e
+`numpy==2.5.1` publica `cp312`/`cp313`/`cp314` para a mesma plataforma — daí a
+imagem `python:3.12-slim`.
 
 Em redes corporativas com inspeção TLS, o certificado é fornecido apenas ao
 estágio de download e não entra na imagem final:
@@ -307,9 +380,19 @@ docker build --platform linux/arm64 \
   -t assistente-rag-split-payment:local .
 ```
 
-**Estado atual: a imagem não foi construída neste repositório** — não há daemon
-Docker disponível no ambiente de desenvolvimento usado. O `Dockerfile` e o
-`compose.yaml` estão prontos, mas o build precisa ser executado antes do deploy.
+**Estado atual: imagem construída e validada em 2026-08-01** (Docker 29.5.3).
+
+- `linux/amd64`: build concluído, imagem de 542 MB em disco.
+- `linux/arm64`: build concluído, 111 MB comprimidos — a arquitetura da Ampere A1.
+- Container em execução com sistema de arquivos somente leitura, usuário sem
+  privilégios e o índice montado read-only: `HEALTHCHECK` reportou `healthy` e
+  `GET /health` devolveu `status: ok` com os 74 trechos carregados.
+- Contrato HTTP conferido no container: `POST /perguntar` sem `X-API-Key` devolve
+  401, e com a chave devolve 200.
+
+O primeiro build falhou com `No matching distribution found for numpy==2.5.1`: a
+imagem estava fixada em `python:3.11-slim` e `numpy` 2.5.1 exige `>=3.12`. A base,
+o `requires-python` do `pyproject.toml` e o alvo do Ruff foram alinhados em 3.12.
 
 ## Deploy na OCI
 
@@ -369,8 +452,15 @@ usados pela API. Demonstra uma pergunta respondível e uma fora do escopo.
 - As fontes retornadas são validadas contra os trechos realmente recuperados.
 - Um timeout de leitura protege a requisição, mas a chamada ao provedor pode
   continuar em segundo plano até o próprio timeout do cliente.
-- A qualidade depende da extração do PDF, do chunking e do modelo configurado —
-  por isso a Fase 5 é um passo obrigatório antes de considerar o MVP validado.
+- A qualidade depende da extração do PDF, do chunking e do modelo configurado. A
+  Fase 5 já rodou contra a API real, mas ainda falta uma corrida completa dos 12
+  casos antes de considerar o MVP validado.
+- A busca é puramente densa. Perguntas por um valor literal enterrado num trecho
+  de assunto misto podem não recuperar a página certa mesmo com `k=10` — é o caso
+  `d01` da avaliação. Busca híbrida resolveria; não está no escopo do MVP.
+- O free tier do Gemini limita embeddings a 1000/dia e a geração por dia varia
+  muito entre modelos. Uma demonstração pública pode esgotar a cota e passar a
+  devolver 502.
 - Sem TLS na porta 8000: use proxy reverso para qualquer exposição além de uma
   demonstração curta.
 - Instâncias OCI Always Free podem estar indisponíveis ou sujeitas às políticas de
@@ -378,15 +468,18 @@ usados pela API. Demonstra uma pergunta respondível e uma fora do escopo.
 
 ## O que falta para fechar o MVP
 
-Três itens do planejamento dependem de credenciais ou infraestrutura que não estão
-neste ambiente:
+1. **Fase 5 — uma corrida completa dos 12 casos.** A avaliação foi executada, os
+   defeitos que ela expôs foram corrigidos e `RETRIEVAL_K` foi ajustado, mas a
+   última corrida parou em 8 casos por cota diária de embeddings. Basta repetir
+   `python -m src.evaluate` num dia com cota disponível. O caso `d01` deve
+   continuar falhando: é a limitação de busca densa descrita acima.
+2. **Fase 8 — deploy na OCI.** Exige tenancy, credenciais e autorização para criar
+   recursos, que não existem neste ambiente (não há OCI CLI nem `~/.oci/config`).
+   O roteiro está pronto e a imagem `linux/arm64` já foi construída e validada
+   localmente.
 
-1. **Fase 5** — executar `python -m src.evaluate` com uma chave real e registrar o
-   resultado (e eventuais ajustes de chunking/`k`).
-2. **Fase 7** — construir a imagem, validar `linux/arm64` e implantar na OCI.
-3. **Fase 8** — anexar a URL pública ou a evidência do deploy.
-
-Tudo o mais está implementado, testado e documentado.
+A **Fase 7** está concluída: imagem construída nas duas arquiteturas e container
+validado em execução.
 
 ## Licença
 
