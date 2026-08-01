@@ -1,0 +1,51 @@
+[project]
+name = "assistente-rag-split-payment"
+version = "0.1.0"
+description = "API RAG que responde perguntas sobre o Manual de Integracao da Plataforma Publica de Split Payment"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { file = "LICENSE" }
+
+dependencies = [
+    "fastapi==0.141.1",
+    "uvicorn[standard]==0.52.0",
+    "pydantic==2.13.4",
+    "pydantic-settings==2.14.2",
+    "python-dotenv==1.2.2",
+    "pypdf==6.14.2",
+    "faiss-cpu==1.14.3",
+    "numpy==2.5.1",
+    "langchain-core==1.5.3",
+    "langchain-text-splitters==1.1.2",
+    "langchain-google-genai==4.3.2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==9.1.1",
+    "pytest-cov==7.1.0",
+    "httpx==0.28.1",
+    "ruff==0.16.1",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["error::DeprecationWarning:src.*"]
+
+[tool.coverage.run]
+source = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
