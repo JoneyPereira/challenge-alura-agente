@@ -12,8 +12,11 @@ docker build --platform linux/arm64 -t assistente-rag-split-payment:local .
 ```
 
 `faiss-cpu` publica wheel `abi3` para `manylinux_2_28_aarch64`, compatível com a
-imagem `python:3.11-slim`. Se uma versão futura deixar de publicá-la, o build
+imagem `python:3.12-slim`. Se uma versão futura deixar de publicá-la, o build
 falha aqui e não no meio do deploy.
+
+Esse build foi executado e concluído em 2026-08-01 (Docker 29.5.3): imagem
+`linux/arm64` de 111 MB.
 
 Confirme também que os modelos configurados existem para a sua chave:
 

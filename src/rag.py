@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -47,7 +46,7 @@ PERGUNTA:
 {pergunta}\
 """
 
-_JSON_OBJECT = re.compile(r"\{.*\}", re.DOTALL)
+_DECODER = json.JSONDecoder()
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,24 +64,29 @@ def format_context(chunks: list[Chunk]) -> str:
     )
 
 
-def parse_model_output(raw: str) -> tuple[str, list[str]]:
-    """Lê o JSON devolvido pelo modelo, tolerando cercas de código ao redor."""
-    text = raw.strip()
-    if text.startswith("```"):
-        text = text.strip("`")
-        text = text[text.find("\n") + 1 :] if "\n" in text else text
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
-        match = _JSON_OBJECT.search(text)
-        if not match:
-            raise ProviderError("O provedor de IA devolveu uma resposta fora do formato.") from None
-        try:
-            data = json.loads(match.group(0))
-        except json.JSONDecodeError:
-            raise ProviderError("O provedor de IA devolveu uma resposta fora do formato.") from None
+def _first_json_object(text: str) -> dict | None:
+    """Procura o primeiro objeto JSON bem formado dentro do texto.
 
-    if not isinstance(data, dict) or not isinstance(data.get("resposta"), str):
+    Varrer com o decodificador é mais seguro que uma expressão regular gulosa:
+    o modelo pode cercar o JSON com prosa que contenha chaves, e nesse caso um
+    `{.*}` casaria um intervalo inválido.
+    """
+    for inicio, caractere in enumerate(text):
+        if caractere != "{":
+            continue
+        try:
+            data, _ = _DECODER.raw_decode(text, inicio)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(data, dict):
+            return data
+    return None
+
+
+def parse_model_output(raw: str) -> tuple[str, list[str]]:
+    """Lê o JSON devolvido pelo modelo, tolerando cercas de código e prosa ao redor."""
+    data = _first_json_object(raw)
+    if data is None or not isinstance(data.get("resposta"), str):
         raise ProviderError("O provedor de IA devolveu uma resposta fora do formato.")
 
     citados = data.get("trechos_utilizados") or []

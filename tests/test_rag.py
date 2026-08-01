@@ -52,6 +52,9 @@ def test_format_context_expoe_identificador_e_pagina(chunks: list[Chunk]):
         '{"resposta": "Texto.", "trechos_utilizados": ["a"]}',
         '```json\n{"resposta": "Texto.", "trechos_utilizados": ["a"]}\n```',
         'Segue: {"resposta": "Texto.", "trechos_utilizados": ["a"]}',
+        # Prosa com chaves antes do JSON: um `{.*}` guloso casaria um intervalo inválido.
+        'Vou usar o formato {chave: valor}. {"resposta": "Texto.", "trechos_utilizados": ["a"]}',
+        '{"resposta": "Texto.", "trechos_utilizados": ["a"]}\nFim da resposta.',
     ],
 )
 def test_parse_model_output_tolera_formatos_comuns(bruto: str):
