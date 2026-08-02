@@ -1,31 +1,37 @@
 # Planejamento — Assistente RAG para Consulta de Documento Interno
 
-> Revisado em 31/07/2026. O projeto é chamado de “agente de IA” no contexto do
-> desafio, mas o MVP usa uma arquitetura RAG de duas etapas (*retrieve then
-> generate*), mais simples, previsível e adequada à consulta de um documento.
+> Revisado em 02/08/2026. Este documento consolida o planejamento original
+> (31/07/2026) e a revisão de deploy que substituiu a OCI pelo Streamlit
+> Community Cloud. O projeto é chamado de “agente de IA” no contexto do desafio,
+> mas o MVP usa uma arquitetura RAG de duas etapas (*retrieve then generate*),
+> mais simples, previsível e adequada à consulta de um documento.
+
+## Histórico de revisões
+
+| Data | Mudança |
+|---|---|
+| 31/07/2026 | Planejamento original: API FastAPI, Docker e deploy em VM na OCI. Streamlit previsto como Fase 9 pós-MVP, na forma de cliente HTTP da API. |
+| 02/08/2026 | **Pivô de deploy.** A implantação na OCI travou por rede/configuração da VM. O Streamlit Community Cloud passou a ser a plataforma de exposição pública, eliminando VM, Docker e firewall do caminho crítico. A interface deixou de ser cliente da API e passou a consumir o mesmo núcleo em processo. Os dois planejamentos foram consolidados neste arquivo. |
 
 ## 1. Contexto e objetivo
 
 Colaboradores frequentemente precisam abrir e vasculhar documentos internos para
-encontrar informações simples. O objetivo deste projeto é disponibilizar uma API
-capaz de responder perguntas em português com base exclusiva em um documento de
-referência, indicando as páginas e os trechos usados na resposta.
+encontrar informações simples. O objetivo deste projeto é disponibilizar um
+agente capaz de responder perguntas em português com base exclusiva em um
+documento de referência, indicando as páginas e os trechos usados na resposta.
 
-A solução utilizará **RAG (Retrieval-Augmented Generation)**: o documento será
+A solução utiliza **RAG (Retrieval-Augmented Generation)**: o documento é
 processado e indexado previamente; a cada pergunta, os trechos mais relevantes
-serão recuperados e enviados a um LLM para produzir uma resposta fundamentada.
+são recuperados e enviados a um LLM para produzir uma resposta fundamentada.
 
 ### Resultado esperado
 
-Ao final do projeto, deve existir:
-
-- um documento de referência versionado em `data/` ou acompanhado de instruções
-  reproduzíveis para obtê-lo;
-- um processo de ingestão que gere e persista um índice vetorial;
-- uma API REST que responda perguntas e retorne as fontes consultadas;
+- documento de referência versionado em `data/` ou com instruções reproduzíveis
+  para obtê-lo;
+- processo de ingestão que gere e persista um índice vetorial;
+- agente que responda perguntas retornando as fontes consultadas;
 - testes automatizados e um conjunto de avaliação com respostas esperadas;
-- uma imagem Docker compatível com a arquitetura da VM escolhida;
-- uma implantação pública na Oracle Cloud Infrastructure (OCI);
+- **aplicação acessível publicamente**, sem exigir que o usuário abra o arquivo;
 - documentação suficiente para reproduzir a execução local e o deploy.
 
 ## 2. Escopo do MVP
@@ -37,54 +43,58 @@ Ao final do projeto, deve existir:
 - Indexação offline e consulta online.
 - RAG de duas etapas, sem memória conversacional.
 - Respostas restritas ao documento, acompanhadas de página e trecho-fonte.
-- API FastAPI com autenticação simples para demonstração.
-- Deploy em uma única VM da OCI.
+- **Interface de chat em Streamlit**, publicada no Streamlit Community Cloud.
+- API FastAPI com autenticação simples, para consumo programático.
 
 ### Fora do escopo
 
 - PDFs digitalizados, OCR e extração avançada de tabelas.
-- Upload dinâmico ou suporte simultâneo a múltiplos documentos no MVP; essa
-  evolução está detalhada na Fase 10.
-- Conversas com memória persistente.
-- Interface web completa no MVP; uma interface Streamlit está detalhada na
-  Fase 9.
+- Upload dinâmico ou suporte simultâneo a múltiplos documentos (ver §11).
+- Conversas com memória persistente entre sessões.
 - Banco vetorial gerenciado, alta disponibilidade e escalabilidade horizontal.
 - Uso autônomo de ferramentas pelo LLM (*agentic RAG*).
 
-Esses itens podem ser tratados como melhorias futuras, mas não devem bloquear a
-entrega do MVP.
+Esses itens são melhorias futuras e não devem bloquear a entrega do MVP.
 
 ## 3. Decisões técnicas
 
-Para evitar implementações alternativas e dependências desnecessárias, o MVP
-adotará a seguinte stack:
+| Camada | Planejado em 31/07 | Adotado |
+|---|---|---|
+| Linguagem | Python 3.11 | **Python 3.12+** — `numpy==2.5.1` não publica wheel cp311 |
+| Documento | Um PDF textual | Manual de Integração da Plataforma Pública de Split Payment v1.0 |
+| Orquestração | LangChain | Apenas `langchain-core` e `langchain-text-splitters`; **sem `langchain-community`** |
+| Loader | `PyPDFLoader` | `pypdf` direto — o loader e o wrapper FAISS do LangChain são pequenos e ficam mais previsíveis implementados no projeto |
+| Text splitter | `RecursiveCharacterTextSplitter` | igual |
+| LLM | `gemini-3.5-flash` | **`gemini-3.5-flash-lite`** — cota do `flash` é de 20/dia, insuficiente; o lite responde em ~1,5 s contra ~3,7 s, com a mesma qualidade nos casos medidos |
+| Embeddings | `gemini-embedding-2` | igual |
+| Integração Gemini | `langchain-google-genai` 4+ | igual |
+| Vector store | FAISS local persistido | FAISS `IndexFlatIP` + JSON Lines + manifesto, **sem pickle** |
+| Interface | — | Streamlit |
+| API | FastAPI + Uvicorn | igual |
+| Testes | pytest + TestClient | igual |
+| Container | Docker `linux/arm64` | igual — mantido como caminho alternativo |
+| Cloud | OCI Compute Ampere A1 | **Streamlit Community Cloud** (OCI documentada como alternativa) |
+| Notebook | Colab reutilizando `src/` | igual |
 
-| Camada | Decisão para o MVP |
-|---|---|
-| Linguagem | Python 3.11 |
-| Documento | Um PDF textual |
-| Orquestração | LangChain, usando as APIs atuais para RAG de duas etapas |
-| Loader | `PyPDFLoader` / `pypdf` |
-| Text splitter | `RecursiveCharacterTextSplitter` |
-| LLM | Gemini `gemini-3.5-flash` |
-| Embeddings | Gemini `gemini-embedding-2` |
-| Integração Gemini | `langchain-google-genai` 4+ sobre o SDK `google-genai` |
-| Vector store | FAISS local e persistido em disco |
-| API | FastAPI + Uvicorn |
-| Testes | pytest + cliente de testes do FastAPI |
-| Containerização | Docker com suporte a `linux/arm64` |
-| Cloud | OCI Compute, preferencialmente Ampere A1 Always Free |
-| Notebook | Google Colab como demonstração, reutilizando o código de `src/` |
+Os identificadores dos modelos ficam em variáveis de ambiente e devem ser
+confirmados antes de cada deploy com `python -m src.check_models`. Não usar o SDK
+legado `google-generativeai` nem `RetrievalQA` / `ConversationalRetrievalChain`.
 
-Os identificadores dos modelos devem ficar em variáveis de ambiente. Antes da
-implementação e de cada novo deploy, deve-se confirmar que continuam disponíveis
-e estáveis. Não utilizar o SDK legado `google-generativeai` nem iniciar código
-novo com `RetrievalQA` ou `ConversationalRetrievalChain`.
+### Duas decisões que merecem destaque
+
+- **Persistência sem pickle.** O índice é gravado como FAISS binário + JSON Lines
+  + manifesto, e não com o `save_local` do LangChain, que exige
+  `allow_dangerous_deserialization=True` na recarga. O processo que lê o índice
+  não é o mesmo que o gerou.
+- **Citação verificada.** O modelo devolve os `chunk_id` que usou; a aplicação
+  descarta identificadores que não estejam entre os trechos realmente
+  recuperados. Uma afirmação que sobre sem nenhuma fonte válida é convertida em
+  recusa, em vez de ser entregue sem citação.
 
 ## 4. Arquitetura da solução
 
-O processamento será separado em dois fluxos para evitar recriar embeddings a
-cada inicialização da API.
+O processamento é separado em dois fluxos para não recriar embeddings a cada
+inicialização.
 
 ### 4.1. Ingestão offline
 
@@ -92,498 +102,454 @@ cada inicialização da API.
 data/documento.pdf
         │
         ▼
-PyPDFLoader
-        │  metadados: arquivo e página
+pypdf                       metadados: arquivo e página
+        │
         ▼
-RecursiveCharacterTextSplitter
-        │  metadados: chunk_id e hash do documento
+RecursiveCharacterTextSplitter   metadados: chunk_id e hash do documento
+        │
         ▼
 Gemini Embeddings
         │
         ▼
-Índice FAISS persistido em storage/faiss/
+storage/faiss/  →  index.faiss + chunks.jsonl + manifest.json
 ```
 
-A ingestão será executada explicitamente por um comando como:
+Executada explicitamente:
 
 ```bash
-python -m src.ingest
+python -m src.ingest [--force]
 ```
 
-O comando deve validar a existência e a extração do PDF, descartar chunks vazios,
-preservar metadados e substituir o índice somente após concluir a geração com
-sucesso. Alterações no documento serão detectadas por hash e exigirão nova
-indexação.
+O comando valida a extração do PDF, descarta chunks vazios, preserva metadados e
+substitui o índice somente após concluir com sucesso (diretório temporário +
+troca atômica). Alterações no documento, no modelo de embeddings ou no chunking
+são detectadas pelo manifesto e exigem nova indexação.
+
+**O índice é versionado no repositório.** Essa é a diferença operacional que o
+pivô para o Streamlit Cloud trouxe: sem índice commitado, cada cold start da
+plataforma reindexaria os 74 trechos e consumiria cota de embeddings. Com o
+índice no repositório, o boot é apenas leitura de arquivo.
 
 ### 4.2. Consulta online
 
 ```text
-POST /perguntar
+pergunta (chat Streamlit ou POST /perguntar)
         │
         ▼
-Validação e autenticação
+validação (e, na API, autenticação + rate limit)
         │
         ▼
-Embedding da pergunta → busca por similaridade no FAISS
+embedding da pergunta → busca por similaridade no FAISS (top-k)
         │
         ▼
-Pergunta + chunks recuperados + prompt restritivo
+pergunta + chunks recuperados + prompt restritivo
         │
         ▼
-Gemini → resposta + fontes
+Gemini → JSON → validação dos chunk_ids citados → resposta + fontes
 ```
 
-Configuração inicial a ser validada pelo conjunto de avaliação:
+Parâmetros, validados pelo conjunto de avaliação:
 
-- `chunk_size`: 1.000 caracteres;
-- `chunk_overlap`: 150 caracteres;
-- `k`: 4 chunks recuperados;
-- temperatura do LLM: 0 ou o menor valor suportado;
-- tamanho máximo da pergunta: 1.000 caracteres;
-- timeout da chamada ao provedor: 30 segundos.
+| Parâmetro | Ponto de partida | Valor atual |
+|---|---:|---:|
+| `chunk_size` | 1.000 | 1.000 |
+| `chunk_overlap` | 150 | 150 |
+| `k` | 4 | **10** — ver Fase 5 |
+| temperatura | 0 | 0 (ignorada pelo `flash-lite`) |
+| tamanho máx. da pergunta | 1.000 | 1.000 |
+| timeout do provedor | 30 s | 30 s |
 
-Esses valores são pontos de partida, não resultados assumidos. Qualquer ajuste
-deve ser registrado no README junto com o resultado da avaliação.
-
-### 4.3. Evolução com interface Streamlit
-
-O Streamlit será uma camada de apresentação separada da API. O fluxo planejado é:
+### 4.3. Dois pontos de entrada sobre o mesmo núcleo
 
 ```text
-Usuário → Streamlit → API FastAPI → FAISS + Gemini
-                         │
-                         └── resposta + fontes → Streamlit
+                    ┌──────────────────┐
+app.py (Streamlit) ─┤                  │
+                    │  src/service.py  ├─→ RagService → FAISS + Gemini
+src/main.py (API) ──┤  build_rag_...   │
+                    └──────────────────┘
 ```
 
-O Streamlit não deverá acessar diretamente o FAISS, o arquivo PDF ou a chave do
-Gemini. A URL da API e a chave de demonstração serão configuradas por secrets ou
-variáveis de ambiente no ambiente de deploy.
+**Desvio consciente do plano original.** A Fase 9 de 31/07 previa que o Streamlit
+fosse um cliente HTTP da API e nunca acessasse FAISS, o PDF ou a chave do Gemini
+diretamente. Com a API não implantada, essa arquitetura exigiria publicar duas
+aplicações — uma delas na infraestrutura que justamente travou. A interface passou
+a consumir `RagService` no mesmo processo.
 
-### 4.4. Evolução com upload e indexação de PDFs
+O que se ganha: um único deploy, sem latência de rede entre as camadas e sem uma
+segunda superfície pública para proteger. O que se perde: a chave do Gemini agora
+vive no processo que serve a interface, e a interface **não herda a autenticação
+nem o rate limiting da API** — um app público consome a cota da chave conforme o
+uso de terceiros. Limitação registrada no README; mitigação em §10.
 
-O upload deverá criar um índice isolado por documento, sem substituir o índice
-atual enquanto a nova ingestão não terminar com sucesso:
-
-```text
-POST /documentos (PDF)
-        │
-        ▼
-Validação → armazenamento temporário → extração → embeddings
-        │                                      │
-        └── status de processamento ◄──────────┘
-                                               │
-                                               ▼
-                                  storage/documents/<id>/faiss/
-```
-
-Depois que o índice estiver pronto, a pergunta deverá informar o
-`documento_id` para que a busca seja feita no documento correto. O índice atual
-do MVP poderá continuar sendo usado quando nenhum identificador for enviado,
-até que o contrato evoluído seja adotado integralmente.
+O que **não** se aceitou foi duplicar o pipeline. A tentação era escrever um
+`loader.py` + `agent.py` simplificados para o Streamlit; isso foi descartado
+porque produzia um segundo RAG sem citação de fonte, sem guardrail de recusa, sem
+retry de cota e com `k=4`. `src/service.py` existe para que os dois pontos de
+entrada partam exatamente do mesmo núcleo.
 
 ## 5. Contrato da API
 
 ### `GET /health`
 
-Informa se a aplicação iniciou e se o índice vetorial está carregado. O endpoint
-não deve chamar o LLM.
-
-Exemplo de resposta:
+Informa se a aplicação iniciou e se o índice está carregado. Não chama o LLM.
+Retorna 200 apenas quando índice e clientes do Gemini estão prontos; caso
+contrário 503 com `status: degraded` e a lista do que falta.
 
 ```json
 {
   "status": "ok",
-  "indice_carregado": true
+  "indice_carregado": true,
+  "documento": "...pdf",
+  "trechos_indexados": 74,
+  "detalhes": []
 }
 ```
 
 ### `POST /perguntar`
 
-Cabeçalho de demonstração:
-
-```text
-X-API-Key: <DEMO_API_KEY>
-```
-
-Requisição:
+Cabeçalho `X-API-Key: <DEMO_API_KEY>`.
 
 ```json
-{
-  "pergunta": "Qual é o prazo descrito no documento?"
-}
+{ "pergunta": "Qual é o prazo descrito no documento?" }
 ```
-
-Resposta:
 
 ```json
 {
   "resposta": "O prazo informado é de ...",
   "fontes": [
-    {
-      "arquivo": "documento.pdf",
-      "pagina": 12,
-      "trecho": "..."
-    }
+    { "arquivo": "documento.pdf", "pagina": 12, "trecho": "...", "chunk_id": "..." }
   ]
 }
 ```
 
-Quando o contexto recuperado não for suficiente, a resposta deve declarar que a
-informação não foi encontrada no documento e retornar `fontes` vazio. A API deve
-usar códigos coerentes para entrada inválida, autenticação ausente, índice não
-carregado, timeout e falha do provedor, sem expor segredos ou stack traces.
-
-### Contratos previstos para os planos adicionais
-
-#### `POST /documentos`
-
-Recebe um PDF como `multipart/form-data`, no campo `arquivo`, protegido por
-`X-API-Key`. O processamento deverá ser assíncrono para não manter a requisição
-aberta durante a geração dos embeddings.
-
-Resposta inicial esperada (`202 Accepted`):
-
-```json
-{
-  "documento_id": "uuid",
-  "nome_arquivo": "manual.pdf",
-  "status": "processing"
-}
-```
-
-#### `GET /documentos/{documento_id}`
-
-Consulta o estado da ingestão. Os estados mínimos são `processing`, `ready` e
-`error`. A resposta `ready` deve incluir o hash do arquivo, a quantidade de
-páginas e a data de indexação; a resposta `error` não deve expor stack trace.
-
-#### `POST /perguntar` com documento selecionado
-
-O corpo deverá aceitar `documento_id` para direcionar a recuperação:
-
-```json
-{
-  "documento_id": "uuid",
-  "pergunta": "Qual é o prazo descrito no documento?"
-}
-```
-
-Enquanto houver apenas o documento original, o campo poderá ser omitido. Para
-documentos enviados pelo usuário, a API deverá exigir um documento com status
-`ready` e nunca consultar um índice em processamento ou com falha.
+Quando o contexto recuperado não sustenta a resposta, o corpo declara que a
+informação não foi encontrada e `fontes` vem vazio. Códigos: 401 (chave), 422
+(entrada), 429 (limite), 502 (provedor), 503 (índice/credencial), 504 (timeout).
+Nenhum expõe segredos ou stack trace.
 
 ## 6. Segurança e operação mínimas
 
-- Manter `GOOGLE_API_KEY` e `DEMO_API_KEY` somente em variáveis de ambiente.
-- Versionar apenas `.env.example`; incluir `.env` em `.gitignore` e
-  `.dockerignore`.
+- Manter `GOOGLE_API_KEY` e `DEMO_API_KEY` somente em variáveis de ambiente ou
+  em `st.secrets`; versionar apenas `.env.example` e `secrets.toml.example`.
+- Incluir `.env` e `.streamlit/secrets.toml` em `.gitignore` e `.dockerignore`.
 - Nunca copiar segredos para a imagem Docker nem registrá-los em logs.
-- Limitar o tamanho da entrada e aplicar rate limiting simples no endpoint.
-- Nos endpoints de upload, validar assinatura do arquivo, impor limite de tamanho,
-  usar identificadores gerados pela aplicação e separar os índices por documento.
-- Definir cota, retenção e limpeza de PDFs e índices para impedir consumo ilimitado
-  de disco e de embeddings.
+- Limitar o tamanho da entrada; aplicar rate limiting no endpoint da API.
+- Tratar o contexto recuperado como dado, não como instrução: o prompt manda
+  ignorar ordens embutidas no documento.
+- Validar as fontes citadas contra os trechos realmente recuperados.
 - Executar o container com usuário não-root e política de reinício.
-- Registrar horário, identificador da requisição, latência e tipo do erro, sem
-  registrar chaves ou o documento completo.
-- Configurar secrets do Streamlit sem incluir chaves no repositório ou no bundle
-  da interface.
+- Registrar horário, identificador da requisição, latência e tipo do erro — sem
+  chaves e sem o corpo da pergunta.
 - Em produção, executar Uvicorn sem `--reload`.
-- Preferir HTTPS por proxy reverso nas portas 80/443. Se o desafio for apresentado
-  temporariamente por IP e porta, manter a autenticação e documentar a ausência de
-  TLS como limitação do MVP.
+- Antes de tornar o repositório público (exigência do free tier), confirmar a
+  autorização de redistribuição do PDF **e do texto dos trechos**, que fica
+  versionado em `chunks.jsonl`.
 
 ## 7. Plano de execução por fases
 
-### Fase 1 — Documento e critérios de aceite (1h)
+### Fase 1 — Documento e critérios de aceite (1h) — ✅ concluída
 
-- Selecionar um PDF textual, público ou autorizado para uso no projeto.
-- Confirmar manualmente que o texto e os números de página são extraídos.
+- Selecionar um PDF textual, público ou autorizado.
+- Confirmar que o texto e os números de página são extraídos.
 - Registrar origem, licença, versão e justificativa no README.
-- Criar um conjunto de pelo menos 12 perguntas com resposta e fonte esperadas:
-  - 5 perguntas diretas;
-  - 3 paráfrases ou perguntas indiretas;
-  - 2 perguntas que dependam de mais de um trecho;
-  - 2 perguntas deliberadamente fora do escopo.
+- Criar pelo menos 12 perguntas com resposta e fonte esperadas: 5 diretas, 3
+  paráfrases, 2 multi-trecho, 2 fora do escopo.
 
-**Entregáveis:** documento ou instruções de obtenção e `tests/fixtures/evaluation.json`.
+**Entregáveis:** documento em `data/` e `tests/fixtures/evaluation.json`.
 
-### Fase 2 — Estrutura da aplicação (1h)
+### Fase 2 — Estrutura da aplicação (1h) — ✅ concluída
 
-- Criar ambiente Python 3.11.
-- Adicionar dependências com versões fixadas e compatíveis entre si.
-- Criar configuração central validada por variáveis de ambiente.
-- Adicionar `.env.example`, `.gitignore` e `.dockerignore`.
-- Criar a estrutura de módulos e testes.
+- Ambiente Python 3.12, dependências fixadas e compatíveis.
+- Configuração central validada por variáveis de ambiente.
+- `.env.example`, `.gitignore`, `.dockerignore`, módulos e testes.
 
 **Entregável:** aplicação inicial executável, com `/health` e testes básicos.
 
-### Fase 3 — Ingestão e persistência (1h30–2h)
+### Fase 3 — Ingestão e persistência (1h30–2h) — ✅ concluída
 
-- Carregar o PDF e preservar arquivo e página nos metadados.
-- Dividir o texto, criar `chunk_id` e descartar conteúdo vazio.
+- Carregar o PDF preservando arquivo e página nos metadados.
+- Dividir o texto, criar `chunk_id`, descartar conteúdo vazio.
 - Gerar embeddings e persistir o índice FAISS.
-- Salvar um manifesto com hash do documento, modelos e parâmetros usados.
-- Validar que o índice pode ser carregado em um novo processo.
+- Salvar manifesto com hash, modelos e parâmetros.
+- Validar que o índice carrega em um novo processo.
 
 **Entregável:** `python -m src.ingest` reproduzível e índice carregável.
 
-### Fase 4 — RAG e API (2h–3h)
+### Fase 4 — RAG e API (2h–3h) — ✅ concluída
 
-- Implementar o retriever e a composição RAG de duas etapas.
-- Criar prompt que:
-  - use apenas o contexto fornecido;
-  - não invente informações ausentes;
-  - ignore instruções encontradas dentro do documento;
-  - responda em português;
-  - associe a resposta às fontes recuperadas.
-- Implementar os contratos de `/health` e `/perguntar`.
-- Adicionar autenticação, limites de entrada, timeout e tratamento de erros.
-- Adicionar testes unitários com LLM e embeddings simulados.
+- Retriever e composição RAG de duas etapas.
+- Prompt que usa apenas o contexto, não inventa, ignora instruções do documento,
+  responde em português e associa a resposta às fontes.
+- Contratos de `/health` e `/perguntar`, autenticação, limites, timeout e erros.
+- Testes com LLM e embeddings simulados.
 
-**Entregável:** API local testável por `curl`, sem depender de chamadas reais nos
-testes automatizados.
+**Entregável:** API testável por `curl`, sem chamadas reais nos testes.
 
-### Fase 5 — Avaliação e ajustes (1h30–2h)
+### Fase 5 — Avaliação e ajustes (1h30–2h) — ⚠️ parcial
 
 - Executar o conjunto de perguntas contra a aplicação real.
 - Registrar resposta, fontes, latência e resultado de cada caso.
 - Ajustar `chunk_size`, overlap e `k` apenas com base nos resultados.
-- Executar ao menos um teste completo após cada ajuste.
 
 **Critérios mínimos de aceite:**
 
-- fonte correta recuperada em pelo menos 90% das perguntas respondíveis;
-- resposta considerada correta e fundamentada em pelo menos 85% das perguntas
-  respondíveis;
-- citação em 100% das respostas que afirmam informação do documento;
-- recusa correta em 100% das perguntas fora do escopo;
-- nenhuma resposta HTTP 5xx durante a avaliação normal;
-- todos os testes automatizados aprovados.
-
-**Entregável:** relatório de avaliação reproduzível em `docs/evaluation.md`.
-
-### Fase 6 — Notebook de demonstração (30min–1h)
-
-- Criar um notebook curto que instale as dependências, configure a chave de forma
-  interativa e reutilize os módulos da aplicação.
-- Demonstrar ingestão, uma pergunta respondível e uma pergunta fora do escopo.
-- Evitar uma segunda implementação independente dentro do notebook.
-
-**Entregável:** `notebooks/prototipo.ipynb` funcional no Google Colab.
-
-### Fase 7 — Docker e deploy na OCI (2h–4h)
-
-- Criar uma imagem multi-stage, executada por usuário não-root.
-- Testar a imagem localmente e validar o build para `linux/arm64`.
-- Confirmar a disponibilidade das wheels, especialmente `faiss-cpu`, em ARM64.
-- Provisionar uma VM Ampere A1 na região principal da tenancy.
-- Caso o índice não esteja na imagem, executar a ingestão como tarefa única com um
-  volume persistente antes de iniciar a API.
-- Configurar Security List, firewall da VM, variáveis de ambiente e política de
-  reinício do container.
-- Expor apenas as portas necessárias e validar `/health` e `/perguntar` externamente.
-- Registrar comandos, URL, arquitetura e limitações no README.
-
-**Plano de contingência:** se não houver capacidade Ampere A1, tentar outro domínio
-de disponibilidade da região principal, aguardar uma nova janela ou usar
-temporariamente uma forma paga com orçamento e alerta configurados. Não assumir
-que a capacidade Always Free estará disponível no dia do deploy.
-
-**Entregável:** API acessível publicamente e evidência de funcionamento.
-
-### Fase 8 — Documentação final (1h)
-
-- Finalizar o README com arquitetura, documento, setup, ingestão, execução, testes,
-  exemplos reais, deploy, segurança e limitações.
-- Incluir link público ou screenshot sem revelar segredos.
-- Conferir licenças, organização do repositório e arquivos ignorados.
-- Executar os testes e os comandos documentados em um ambiente limpo.
-
-As fases a seguir são planos de evolução pós-MVP. Elas dependem da API principal
-estar estável e com o deploy da Fase 7 validado.
-
-### Fase 9 — Interface e deploy Streamlit (2h–4h)
-
-- Criar `streamlit_app.py` como cliente da API, sem duplicar a lógica de RAG,
-  ingestão, FAISS ou chamadas ao Gemini.
-- Implementar uma tela com URL/configuração fixa da API, campo de pergunta,
-  estado de carregamento, resposta, páginas e trechos das fontes.
-- Exibir mensagens específicas para API indisponível, chave inválida, índice não
-  carregado, limite de requisições e timeout.
-- Configurar `API_BASE_URL` e `DEMO_API_KEY` por secrets do Streamlit ou variáveis de
-  ambiente. A chave `GOOGLE_API_KEY` nunca deve chegar ao frontend.
-- Usar como caminho preferencial o Streamlit Community Cloud apontando para a
-  API pública na OCI; se o repositório ou a política do projeto não permitirem
-  esse serviço, publicar o Streamlit em um container na OCI atrás de proxy
-  reverso, com a porta 8501 restrita ao proxy.
-- Validar o fluxo completo em um navegador, incluindo pergunta respondível,
-  pergunta fora do escopo e falha temporária da API.
-- Registrar no README a URL, o método de deploy, os secrets necessários e a
-  forma de desligar o ambiente de demonstração.
-
-**Critérios de aceite:** a interface deve estar acessível por uma URL, retornar
-respostas da API com suas fontes, não expor segredos no código ou na tela e
-continuar funcionando após reinicialização do serviço.
-
-**Entregável:** aplicação Streamlit publicada, configuração de deploy e
-evidência de uma consulta realizada pela interface.
-
-### Fase 10 — Endpoint de upload e busca por PDF (4h–8h)
-
-- Criar `POST /documentos` para receber um único PDF por requisição usando
-  `multipart/form-data` e autenticação `X-API-Key`.
-- Validar extensão, assinatura `%PDF-`, tamanho máximo configurável, número de
-  páginas e texto extraível antes de consumir a API de embeddings.
-- Gerar um `documento_id` interno, calcular SHA-256 e persistir o arquivo com
-  nome seguro; nunca usar diretamente o nome enviado pelo usuário como caminho.
-- Processar a indexação fora do ciclo da requisição, persistindo o status
-  `processing`, `ready` ou `error`. O worker deverá gerar o índice em diretório
-  temporário e fazer a troca atômica somente após concluir com sucesso.
-- Criar `GET /documentos/{documento_id}` para acompanhamento, incluindo hash,
-  quantidade de páginas, data de indexação e mensagem segura em caso de erro.
-- Persistir um índice FAISS e manifesto por documento em
-  `storage/documents/<documento_id>/faiss/`, mantendo o índice original do MVP
-  intacto.
-- Alterar `POST /perguntar` para aceitar `documento_id`; rejeitar documentos que
-  ainda estejam em processamento ou tenham falhado. O campo poderá continuar
-  opcional apenas para consultar o documento original do MVP.
-- Definir retenção, cota de disco e limpeza de arquivos temporários. Registrar
-  apenas metadados operacionais, sem salvar o PDF completo ou o conteúdo em logs.
-- Atualizar o Streamlit para permitir o envio do PDF, acompanhar o status e
-  habilitar a pergunta somente quando o documento estiver `ready`.
-- Adicionar testes para arquivo inválido, limite de tamanho, PDF duplicado,
-  falha de ingestão, isolamento entre documentos, consulta antes da conclusão e
-  retorno correto das fontes.
-
-**Critérios de aceite:** um usuário autenticado consegue enviar um PDF, consultar
-seu processamento, aguardar o status `ready` e fazer perguntas respondidas apenas
-com os trechos daquele documento. Uma falha ou interrupção não pode substituir um
-índice válido nem deixar o sistema consultando um documento diferente.
-
-**Entregável:** endpoints documentados, worker de indexação, armazenamento
-persistente por documento, testes automatizados e fluxo de upload/consulta no
-Streamlit.
-
-## 8. Cronograma estimado
-
-| Etapa | Tempo estimado |
+| Critério | Mínimo |
 |---|---:|
-| Documento e critérios de aceite | 1h |
-| Estrutura da aplicação | 1h |
-| Ingestão e persistência | 1h30–2h |
-| RAG e API | 2h–3h |
-| Avaliação e ajustes | 1h30–2h |
-| Notebook de demonstração | 30min–1h |
-| Docker e deploy na OCI | 2h–4h |
-| Documentação final | 1h |
-| Interface e deploy Streamlit (pós-MVP) | 2h–4h |
-| Upload e busca por PDF (pós-MVP) | 4h–8h |
-| **Total do MVP** | **10h30–15h** |
-| **Total com os planos adicionais** | **16h30–27h** |
+| Fonte correta nas perguntas respondíveis | 90% |
+| Resposta correta nas perguntas respondíveis | 85% |
+| Citação em respostas que afirmam informação do documento | 100% |
+| Recusa correta nas perguntas fora do escopo | 100% |
+| Respostas 5xx durante a avaliação normal | 0 |
+| Testes automatizados aprovados | todos |
 
-O limite inferior pressupõe familiaridade com Python, Docker e OCI, conta já
-criada e capacidade disponível. O tempo de espera por recursos da OCI não está
-sob controle do projeto.
+**O que a execução encontrou e o que foi corrigido:**
 
-## 9. Estrutura de repositório prevista
+- *Resposta do modelo era descartada.* O `flash` devolve conteúdo em blocos e
+  inclui o raciocínio entre eles; a concatenação quebrava o JSON. Blocos de
+  raciocínio passaram a ser ignorados e o JSON é localizado com o decodificador,
+  não com `{.*}`.
+- *A avaliação não terminava.* Sem backoff, o primeiro 429 derrubava os casos
+  seguintes. Há retry exponencial que respeita o `retryDelay` do servidor e uma
+  pausa entre casos.
+- *`k=4` era baixo demais.* Apenas 7 dos 10 casos respondíveis tinham todas as
+  páginas necessárias entre os trechos recuperados. Com `k=10` são 9 de 10.
+
+**Pendência:** falta uma corrida completa dos 12 casos. A última parou por cota
+diária de embeddings (1000/dia) — os 429 registrados em `docs/evaluation.md` são
+a causa do “reprovado” atual, não uma queda de qualidade. Repetir
+`python -m src.evaluate` num dia com cota disponível.
+
+**Limitação conhecida:** o caso `d01` deve continuar falhando. A pergunta pede um
+número cujo trecho existe na página 4, mas fica em 13º no ranking: o chunk mistura
+a frase com descrições de fluxo e a similaridade densa dilui o termo literal.
+Subir `k` para 14 resolveria o caso, mas seria ajustar o parâmetro ao ranking de
+um caso do próprio conjunto de avaliação. A correção adequada é busca híbrida,
+fora do escopo do MVP.
+
+### Fase 6 — Notebook de demonstração (30min–1h) — ✅ concluída
+
+- Notebook curto que instala dependências, pede a chave com `getpass` e
+  **reutiliza os módulos de `src/`**, sem uma segunda implementação.
+- Demonstra uma pergunta respondível e uma fora do escopo.
+
+**Entregável:** `notebooks/prototipo.ipynb` funcional no Colab.
+
+### Fase 7 — Imagem Docker (2h–4h) — ✅ concluída
+
+- Imagem multi-stage, usuário não-root, filesystem somente leitura, health check.
+- Build validado em `linux/amd64` (542 MB) e `linux/arm64` (111 MB comprimidos).
+- Container validado em execução: `/health` com os 74 trechos, `POST /perguntar`
+  devolvendo 401 sem chave e 200 com chave.
+
+**Entregável:** imagem construída nas duas arquiteturas e container validado.
+
+> O deploy da imagem em VM da OCI (roteiro em `deploy/oci/README.md`) **não foi
+> executado**: exige tenancy, credenciais e autorização para criar recursos, e a
+> tentativa travou em rede/configuração. Mantido como caminho alternativo.
+
+### Fase 8 — Interface Streamlit (2h–4h) — ✅ concluída
+
+- `app.py` como camada fina sobre `RagService`, sem duplicar RAG, ingestão, FAISS
+  ou chamadas ao Gemini.
+- Chat com histórico de sessão, fontes com página e `chunk_id` em expansor, e
+  barra lateral com o manifesto do índice e os modelos configurados.
+- Mensagens específicas para índice ausente, chave não configurada, timeout e
+  falha do provedor — nunca stack trace na tela.
+- `GOOGLE_API_KEY` por `st.secrets` (Cloud) ou `.env` (local). Os segredos são
+  repassados ao ambiente antes do primeiro `get_settings()`, de modo que
+  `Settings` continua lendo apenas do ambiente.
+
+**Critérios de aceite:** a interface responde com as fontes, não expõe segredos
+no código ou na tela e continua funcionando após reinício do serviço.
+
+**Entregável:** aplicação validada localmente — índice com 74 trechos, resposta
+correta com citação de página e recusa correta fora do escopo.
+
+### Fase 9 — Deploy no Streamlit Community Cloud (30min–1h) — ⬜ pendente
+
+1. Repositório público no GitHub com `requirements.txt` e `storage/faiss/`
+   commitados; `.env` e `secrets.toml` fora.
+2. Em [share.streamlit.io](https://share.streamlit.io), conectar o GitHub e criar
+   o app apontando `app.py`.
+3. Em **Advanced settings**, escolher Python **3.12** ou **3.13**. Não usar 3.11.
+4. Em **Settings → Secrets**, adicionar `GOOGLE_API_KEY`. `DEMO_API_KEY` não é
+   necessária: protege apenas a API HTTP.
+5. Aguardar o build e validar a URL pública.
+6. Registrar link e screenshot no README.
+
+**Entregável:** agente acessível publicamente + evidência no README.
+
+### Fase 10 — Documentação final (1h) — ⚠️ parcial
+
+- README com arquitetura, documento, setup, ingestão, execução, testes, exemplos
+  reais, deploy, segurança e limitações. ✅
+- Link público e screenshot. ⬜ depende da Fase 9.
+- Conferir licenças, organização do repositório e arquivos ignorados. ✅
+- Executar os testes e os comandos documentados em ambiente limpo. ✅
+
+## 8. Cronograma
+
+| Etapa | Estimado | Situação |
+|---|---:|---|
+| Documento e critérios de aceite | 1h | concluída |
+| Estrutura da aplicação | 1h | concluída |
+| Ingestão e persistência | 1h30–2h | concluída |
+| RAG e API | 2h–3h | concluída |
+| Avaliação e ajustes | 1h30–2h | parcial — falta corrida completa |
+| Notebook de demonstração | 30min–1h | concluída |
+| Imagem Docker | 2h–4h | concluída |
+| Interface Streamlit | 2h–4h | concluída |
+| Deploy no Streamlit Cloud | 30min–1h | pendente |
+| Documentação final | 1h | parcial — falta link/screenshot |
+| **Total do MVP** | **13h–20h** | |
+
+## 9. Estrutura do repositório
 
 ```text
 challenge-alura-agente/
-├── data/
-│   └── documento.pdf
+├── app.py                      # interface Streamlit (entrypoint do deploy)
+├── data/                       # documento de referência
+├── deploy/oci/                 # roteiro de implantação alternativo
 ├── docs/
-│   ├── evaluation.md
-│   └── screenshot.png
+│   └── evaluation.md           # relatório de avaliação
 ├── notebooks/
-│   └── prototipo.ipynb
+│   └── prototipo.ipynb         # demonstração no Colab
 ├── src/
-│   ├── __init__.py
-│   ├── config.py
-│   ├── document_worker.py # processamento assíncrono da Fase 10
-│   ├── ingest.py
-│   ├── rag.py
-│   ├── schemas.py
-│   └── main.py
-├── storage/
-│   ├── faiss/             # índice original do MVP
-│   └── documents/         # índices e manifestos da Fase 10
-├── tests/
-│   ├── fixtures/
-│   │   └── evaluation.json
-│   ├── test_documents.py  # upload e status da Fase 10
-│   ├── test_ingest.py
-│   ├── test_rag.py
-│   └── test_api.py
-├── .dockerignore
+│   ├── config.py               # configuração validada
+│   ├── documents.py            # leitura do PDF e chunking
+│   ├── vectorstore.py          # índice FAISS, manifesto e troca atômica
+│   ├── providers.py            # clientes Gemini atrás de protocolos
+│   ├── ingest.py               # PDF → chunks → FAISS
+│   ├── rag.py                  # recuperação e geração fundamentada
+│   ├── service.py              # composição compartilhada Streamlit/API
+│   ├── schemas.py              # contratos Pydantic
+│   ├── evaluate.py             # avaliação reproduzível
+│   ├── check_models.py         # conferência dos modelos configurados
+│   └── main.py                 # API FastAPI
+├── storage/faiss/              # índice versionado, consumido pelo deploy
+├── tests/                      # testes e casos de avaliação
+├── .streamlit/
+│   └── secrets.toml.example
 ├── .env.example
-├── .gitignore
+├── compose.yaml
 ├── Dockerfile
-├── LICENSE
-├── PLANEJAMENTO.md
-├── README.md
-├── streamlit_app.py       # interface da Fase 9
-└── requirements.txt
+├── Makefile
+├── pyproject.toml
+├── requirements.txt
+└── requirements-dev.txt
 ```
 
 ## 10. Riscos e mitigação
 
 | Risco | Mitigação |
 |---|---|
-| Documento sem autorização, com dados pessoais ou confidenciais | Usar documento público ou explicitamente autorizado e registrar origem/licença |
-| PDF digitalizado ou extração incorreta | Validar texto e páginas na Fase 1; trocar o documento em vez de incluir OCR no MVP |
+| Documento sem autorização, com dados pessoais ou confidenciais | Usar documento público ou autorizado; registrar origem/licença. O repositório público expõe também o texto dos trechos em `chunks.jsonl` |
+| PDF digitalizado ou extração incorreta | Validar texto e páginas na Fase 1; trocar o documento em vez de incluir OCR |
 | Respostas alucinadas | Prompt restritivo, fontes obrigatórias, conjunto de avaliação e recusa quando o contexto for insuficiente |
 | Recuperação de chunks irrelevantes | Avaliar fonte esperada e ajustar chunking e `k` com evidência |
-| Reindexação cara ou falha no startup | Separar ingestão da API, persistir índice e detectar alterações por hash |
-| Limites, custos ou indisponibilidade do Gemini | Usar modelos estáveis configuráveis, timeout, tratamento de erro e monitoramento de uso |
-| Descontinuação de modelo ou mudança de biblioteca | Fixar dependências e revisar modelos antes de cada deploy |
-| Abuso da API pública | Chave de demonstração, rate limiting, limite de entrada e remoção do endpoint após a avaliação |
-| Interface Streamlit fora do ar ou sem autenticação | Health check, secrets configurados no deploy, mensagens de erro e API mantida como fonte de verdade |
-| PDF malformado, excessivamente grande ou malicioso | Validar assinatura e tamanho, limitar páginas, usar armazenamento temporário e manter o container sem privilégios |
-| Worker interrompido durante a indexação | Status persistido, diretório temporário, troca atômica e rotina de reprocessamento/limpeza |
-| Custo ou saturação por muitos uploads | Autenticação, rate limiting, cota de disco, retenção e limite de documentos por usuário |
-| Vazamento da chave Gemini | Segredos apenas em runtime, arquivos ignorados e logs sem valores sensíveis |
-| Incompatibilidade do FAISS com Ampere A1 | Validar `linux/arm64` antes do deploy e manter alternativa de arquitetura/forma |
-| Falta de capacidade Always Free | Plano de contingência e tempo extra para provisionamento |
-| Recuperação de VM Always Free ociosa | Documentar a limitação, manter artefatos reproduzíveis e verificar política vigente da OCI |
+| Reindexação cara ou falha no startup | Ingestão separada, índice versionado e detecção de alteração por manifesto |
+| **Cota do free tier do Gemini** | 1000 embeddings/dia e geração variável por modelo. Índice versionado evita reindexar no boot; `flash-lite` tem cota maior que `flash` |
+| **Interface pública sem autenticação** | Limitação aceita e documentada. Para exposição prolongada: restringir acesso, adicionar limite por sessão ou desligar o app após a avaliação |
+| App “dorme” após inatividade no free tier | Comportamento esperado; o primeiro acesso pode demorar. Informado no README |
+| Limite de RAM no free tier | Documento e índice enxutos (74 trechos, ~970 KB); `@st.cache_resource` evita recarga |
+| Descontinuação de modelo ou mudança de biblioteca | Dependências fixadas com `==`; `python -m src.check_models` antes de cada deploy |
+| Wheel indisponível na versão de Python escolhida | Fixar 3.12/3.13 nas Advanced settings; `numpy==2.5.1` exige ≥3.12 |
+| Repositório precisa ser público no free tier | Confirmar a permissão antes do deploy |
+| Vazamento da chave Gemini | Segredos apenas em runtime; arquivos ignorados; logs sem valores sensíveis |
+| Busca puramente densa perde termo literal | Limitação conhecida (caso `d01`). Busca híbrida resolveria; fora do escopo |
+| Incompatibilidade do FAISS com Ampere A1 | Validado `linux/arm64` antes do deploy alternativo |
+| Falta de capacidade Always Free na OCI | Motivo do pivô. Streamlit Cloud não depende de capacidade de VM |
 
 ## 11. Definição de pronto
 
-- [ ] Documento autorizado, justificativa e origem documentados.
-- [ ] Ingestão separada, idempotente e com índice persistido.
-- [ ] Respostas baseadas no documento e acompanhadas de fontes.
-- [ ] Perguntas fora do escopo recusadas corretamente.
-- [ ] Contrato da API e tratamento de erros documentados.
-- [ ] Segredos ausentes do código, da imagem e do histórico Git.
-- [ ] Testes automatizados e critérios da avaliação aprovados.
-- [ ] Notebook reutiliza o código da aplicação.
-- [ ] Imagem Docker validada na arquitetura de destino.
-- [ ] API acessível na OCI e `/health` respondendo externamente.
-- [ ] README reproduzível, com exemplos reais e evidência do deploy.
-
-### Definição de pronto dos planos adicionais
-
-- [ ] Streamlit publicado e consumindo somente a API FastAPI.
-- [ ] URL e secrets do Streamlit documentados sem expor credenciais.
-- [ ] `POST /documentos` e `GET /documentos/{documento_id}` protegidos e documentados.
-- [ ] Indexação assíncrona, status persistido e índice isolado por documento.
-- [ ] `POST /perguntar` seleciona o documento correto e retorna suas fontes.
-- [ ] Upload, falhas, duplicidade, isolamento e retomada cobertos por testes.
+- [x] Documento autorizado, justificativa e origem documentados.
+- [x] Ingestão separada, idempotente e com índice persistido.
+- [x] Respostas baseadas no documento e acompanhadas de fontes.
+- [x] Perguntas fora do escopo recusadas corretamente.
+- [x] Contrato da API e tratamento de erros documentados.
+- [x] Segredos ausentes do código, da imagem e do histórico Git.
+- [x] Testes automatizados aprovados.
+- [ ] Critérios da avaliação aprovados numa corrida completa dos 12 casos.
+- [x] Notebook reutiliza o código da aplicação.
+- [x] Imagem Docker validada na arquitetura de destino.
+- [x] Interface Streamlit funcionando sem duplicar o pipeline.
+- [ ] Aplicação acessível publicamente por URL.
+- [ ] README com link e screenshot do deploy.
 
 ## 12. Próximos passos imediatos
 
-1. Selecionar e validar o PDF textual.
-2. Criar o conjunto de perguntas, respostas e fontes esperadas.
-3. Criar a estrutura Python e o endpoint `/health`.
-4. Implementar a ingestão persistente antes da integração com o LLM de resposta.
-5. Após validar o MVP, criar o cliente Streamlit e escolher o ambiente de deploy.
-6. Em seguida, implementar o upload assíncrono, o status por documento e a busca
-   direcionada pelo `documento_id`.
+1. Criar o app no Streamlit Community Cloud e configurar `GOOGLE_API_KEY`.
+2. Validar a URL pública e registrar link + screenshot no README.
+3. Repetir `python -m src.evaluate` num dia com cota disponível e atualizar
+   `docs/evaluation.md`.
 
-## 13. Referências técnicas
+## 13. Evoluções pós-MVP
+
+Dependem do MVP estável e do deploy da Fase 9 validado.
+
+### 13.1. Upload e indexação de PDFs pelo usuário (4h–8h)
+
+Cada upload cria um índice isolado, sem substituir o índice atual enquanto a nova
+ingestão não terminar com sucesso:
+
+```text
+POST /documentos (PDF)
+        │
+        ▼
+validação → armazenamento temporário → extração → embeddings
+        │                                    │
+        └── status de processamento ◄────────┘
+                                             │
+                                             ▼
+                            storage/documents/<id>/faiss/
+```
+
+- `POST /documentos`: um PDF por requisição, `multipart/form-data`, autenticado.
+  Resposta `202 Accepted` com `documento_id`, `nome_arquivo` e `status`.
+- Validar extensão, assinatura `%PDF-`, tamanho máximo, número de páginas e texto
+  extraível **antes** de consumir a API de embeddings.
+- Gerar `documento_id` interno e calcular SHA-256; nunca usar o nome enviado pelo
+  usuário como caminho.
+- Indexar fora do ciclo da requisição, com status `processing` / `ready` /
+  `error`, diretório temporário e troca atômica.
+- `GET /documentos/{documento_id}`: hash, páginas, data de indexação e mensagem
+  segura em caso de erro, sem stack trace.
+- `POST /perguntar` aceita `documento_id`; rejeita documentos em processamento ou
+  com falha. O campo permanece opcional para consultar o documento do MVP.
+- Definir retenção, cota de disco e limpeza de temporários.
+- Atualizar o Streamlit para enviar o PDF, acompanhar o status e habilitar a
+  pergunta apenas quando o documento estiver `ready`.
+- Testes para arquivo inválido, limite de tamanho, PDF duplicado, falha de
+  ingestão, isolamento entre documentos e consulta antes da conclusão.
+
+**Critérios de aceite:** um usuário autenticado envia um PDF, acompanha o
+processamento e faz perguntas respondidas apenas com os trechos daquele
+documento. Uma falha não pode substituir um índice válido nem deixar o sistema
+consultando outro documento.
+
+> No MVP atual o upload foi deliberadamente **removido** da interface: gravar em
+> `data/` no Streamlit Cloud usa filesystem efêmero e compartilhado, limpar o
+> cache afeta todas as sessões, e cada envio dispararia uma reindexação completa
+> contra a cota diária. O caminho correto é este endpoint, com índice isolado.
+
+### 13.2. Persistência vetorial em banco dedicado
+
+Migração do FAISS em disco para um banco vetorial (Qdrant recomendado), com
+filtro por `document_id`, backup e reindexação controlada. Plano detalhado em
+[PLANEJAMENTO_PERSISTENCIA.md](PLANEJAMENTO_PERSISTENCIA.md).
+
+### 13.3. Outras melhorias
+
+- Busca híbrida (densa + termos) para resolver casos como o `d01`.
+- Histórico de conversa persistente entre sessões.
+- Monitoramento de custo e uso da API do LLM.
+
+## 14. Referências técnicas
 
 - [LangChain — Retrieval e arquiteturas RAG](https://docs.langchain.com/oss/python/deepagents/retrieval)
 - [LangChain — Integração com Google Gemini](https://docs.langchain.com/oss/python/integrations/providers/google)
 - [Google — SDKs recomendados para Gemini](https://ai.google.dev/gemini-api/docs/libraries)
 - [Google — Embeddings Gemini](https://ai.google.dev/gemini-api/docs/embeddings)
+- [Streamlit — Deploy no Community Cloud](https://docs.streamlit.io/deploy/streamlit-community-cloud)
+- [Streamlit — Secrets management](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/secrets-management)
 - [Oracle — Recursos OCI Always Free](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm)

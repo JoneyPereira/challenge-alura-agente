@@ -1,4 +1,5 @@
 # Dependencias de execucao, fixadas. Gerado a partir de pyproject.toml.
+streamlit==1.60.0
 fastapi==0.141.1
 uvicorn[standard]==0.52.0
 pydantic==2.13.4

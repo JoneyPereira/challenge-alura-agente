@@ -217,6 +217,9 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# Artefatos gerados pelo projeto
-storage/
+# Artefatos gerados pelo projeto.
+# O indice FAISS e a excecao: ele e versionado para que o deploy no Streamlit
+# Community Cloud suba ja indexado, sem gastar cota de embeddings a cada boot.
+storage/*
+!storage/faiss/
 docs/evaluation-results.json

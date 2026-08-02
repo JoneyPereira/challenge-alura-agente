@@ -17,17 +17,11 @@ from fastapi.responses import JSONResponse
 
 from src import __version__
 from src.config import Settings, get_settings
-from src.providers import (
-    Embedder,
-    GeminiEmbedder,
-    GeminiTextGenerator,
-    ProviderError,
-    ProviderTimeout,
-    TextGenerator,
-)
+from src.providers import Embedder, ProviderError, ProviderTimeout, TextGenerator
 from src.rag import RagService
 from src.schemas import ErroResponse, HealthResponse, PerguntaRequest, PerguntaResponse
-from src.vectorstore import VectorIndex, VectorIndexError
+from src.service import build_rag_service
+from src.vectorstore import VectorIndex
 
 logger = logging.getLogger("src.api")
 
@@ -82,39 +76,6 @@ class RateLimiter:
             del self._hits[chave]
 
 
-def build_rag_service(
-    settings: Settings,
-    *,
-    embedder: Embedder | None = None,
-    generator: TextGenerator | None = None,
-) -> tuple[RagService | None, VectorIndex | None, list[str]]:
-    """Carrega índice e provedores, acumulando o que impede a API de responder."""
-    problemas: list[str] = []
-
-    index: VectorIndex | None = None
-    try:
-        index = VectorIndex.load(settings.index_path)
-    except VectorIndexError as exc:
-        problemas.append(str(exc))
-
-    if embedder is None or generator is None:
-        if not settings.google_api_key_value:
-            problemas.append("GOOGLE_API_KEY não configurada.")
-        else:
-            try:
-                embedder = embedder or GeminiEmbedder(settings)
-                generator = generator or GeminiTextGenerator(settings)
-            except ProviderError as exc:
-                problemas.append(str(exc))
-
-    if not settings.demo_api_key_value:
-        problemas.append("DEMO_API_KEY não configurada; POST /perguntar fica indisponível.")
-
-    if index is None or embedder is None or generator is None:
-        return None, index, problemas
-    return RagService(index, embedder, generator, settings), index, problemas
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings: Settings = getattr(app.state, "settings", None) or get_settings()
@@ -127,6 +88,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         embedder=getattr(app.state, "embedder", None),
         generator=getattr(app.state, "generator", None),
     )
+    # Exigência exclusiva da API: a interface Streamlit não usa a chave de demonstração.
+    if not settings.demo_api_key_value:
+        problemas.append("DEMO_API_KEY não configurada; POST /perguntar fica indisponível.")
     for problema in problemas:
         logger.warning("Inicialização incompleta: %s", problema)
     app.state.app_state = AppState(settings=settings, rag=rag, index=index, problemas=problemas)
