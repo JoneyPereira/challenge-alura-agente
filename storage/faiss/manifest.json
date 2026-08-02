@@ -1,0 +1,11 @@
+{
+  "document_name": "03153733-manual-de-integracao-plataforma-publica-de-split-payment-v1.pdf",
+  "document_sha256": "c45ae4101fd140c76efb571810cc1eee67dcd525f7f15942401adfa065dda157",
+  "pages": 43,
+  "chunk_count": 74,
+  "chunk_size": 1000,
+  "chunk_overlap": 150,
+  "embedding_model": "gemini-embedding-2",
+  "embedding_dimensions": 3072,
+  "created_at": "2026-08-01T18:16:48+00:00"
+}

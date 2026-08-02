@@ -1,6 +1,6 @@
 # Assistente RAG — Split Payment
 
-API que responde perguntas em português com base no **Manual de Integração da
+Agente que responde perguntas em português com base no **Manual de Integração da
 Plataforma Pública de Split Payment — versão 1.0**. Cada resposta fundamentada
 inclui a página e o trecho do PDF usados como fonte.
 
@@ -9,9 +9,15 @@ relevantes e depois pede ao Gemini que responda apenas com aquele contexto. Embo
 o desafio use o termo “agente de IA”, o MVP não usa decisões autônomas ou
 ferramentas agentic.
 
-> Escopo: este repositório entrega as Fases 1 a 8 de [PLANEJAMENTO.md](PLANEJAMENTO.md).
-> A interface Streamlit (Fase 9) e o upload de PDFs (Fase 10) permanecem planejados
-> e **não** estão implementados.
+Há **dois pontos de entrada sobre o mesmo núcleo** (`src/service.py` → `RagService`):
+
+| Interface | Arquivo | Uso |
+|---|---|---|
+| Aplicação Streamlit | `app.py` | interface pública de chat — é o alvo do deploy |
+| API HTTP (FastAPI) | `src/main.py` | consumo programático, autenticado por `X-API-Key` |
+
+> Escopo: as Fases 1 a 8 de [PLANEJAMENTO.md](PLANEJAMENTO.md). Falta a Fase 9
+> (deploy no Streamlit Cloud) e o upload de PDFs pelo usuário, que é pós-MVP.
 
 ## Documento utilizado
 
@@ -45,14 +51,16 @@ PDF → pypdf → chunks com página e chunk_id → Gemini Embeddings
 
 Consulta online
 
-POST /perguntar → rate limit → autenticação → validação
+pergunta (chat Streamlit ou POST /perguntar)
     → embedding da pergunta → busca FAISS (top-k)
     → prompt restrito ao contexto → Gemini → JSON estruturado
     → validação dos chunk_ids citados → resposta + fontes
 ```
 
-A ingestão é separada da API: o documento não é reprocessado e os embeddings não
-são recriados a cada inicialização. A API monta o índice em modo somente leitura.
+A ingestão é separada da consulta: o documento não é reprocessado e os embeddings
+não são recriados a cada inicialização. As duas interfaces montam o índice em modo
+somente leitura, e o índice fica **versionado** em `storage/faiss/` justamente para
+que o deploy suba já indexado, sem gastar cota de embeddings a cada boot.
 
 Duas decisões merecem destaque:
 
@@ -71,6 +79,7 @@ Duas decisões merecem destaque:
 | Camada | Tecnologia |
 |---|---|
 | Linguagem | Python 3.12+ (validado em 3.14; imagem em 3.12) |
+| Interface | Streamlit |
 | API | FastAPI + Uvicorn |
 | Chunking | `langchain-text-splitters` (`RecursiveCharacterTextSplitter`) |
 | LLM | Gemini `gemini-3.5-flash-lite` via `langchain-google-genai` |
@@ -81,7 +90,7 @@ Duas decisões merecem destaque:
 | Testes | pytest + TestClient do FastAPI |
 | Qualidade | Ruff |
 | Container | Docker, incluindo `linux/arm64` |
-| Cloud | OCI Compute |
+| Cloud | Streamlit Community Cloud (OCI Compute como alternativa documentada) |
 
 Versões fixadas em `requirements.txt` e `requirements-dev.txt`. O pacote
 `langchain-community` foi deixado de fora de propósito: está em processo de
@@ -114,8 +123,13 @@ Edite `.env` e informe pelo menos:
 
 ```dotenv
 GOOGLE_API_KEY=<sua-chave-gemini>
-DEMO_API_KEY=<uma-chave-longa-para-proteger-o-endpoint>
+DEMO_API_KEY=<uma-chave-longa-para-proteger-o-endpoint da API>
 ```
+
+`DEMO_API_KEY` só é exigida pela API HTTP. Para rodar apenas a interface Streamlit,
+`GOOGLE_API_KEY` basta — e ela pode vir do `.env` ou de `.streamlit/secrets.toml`
+(veja `.streamlit/secrets.toml.example`). O que já estiver no ambiente tem
+precedência sobre o arquivo de segredos.
 
 ### Como Gerar uma Chave Longa
 
@@ -127,15 +141,27 @@ Python: python -c "import secrets; print(secrets.token_hex(32))"
 Node.js: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ```
 
-Confirme os modelos, gere o índice e suba a API:
+O índice já vem versionado em `storage/faiss/`, então a interface roda direto:
 
 ```bash
-python -m src.check_models
-python -m src.ingest
+streamlit run app.py
+```
+
+A aplicação abre em `http://localhost:8501`. Para a API HTTP, em vez disso:
+
+```bash
 python -m uvicorn src.main:app --reload
 ```
 
 A documentação interativa fica em `http://localhost:8000/docs`.
+
+Para regerar o índice — necessário apenas se trocar o documento, o modelo de
+embeddings ou o chunking:
+
+```bash
+python -m src.check_models
+python -m src.ingest
+```
 
 Se o documento, o modelo de embeddings ou os parâmetros de chunking não mudarem,
 uma segunda execução de `src.ingest` reutiliza o índice. Para recriá-lo:
@@ -146,6 +172,38 @@ python -m src.ingest --force
 
 O índice é gerado em diretório temporário e só substitui o anterior após concluir
 com sucesso: uma falha de cota no meio da ingestão não deixa a API sem índice.
+
+## Interface Streamlit
+
+`app.py` é uma camada fina sobre `RagService`: não há pipeline paralelo nem
+reindexação em tempo de execução. A tela mostra o chat, e cada resposta traz um
+expansor **Fontes no documento** com a página e o trecho que a sustentam. A barra
+lateral exibe o manifesto do índice (documento, páginas, trechos, data da
+indexação) e os modelos configurados.
+
+Falhas do provedor viram mensagem de interface, não stack trace: timeout e erro de
+cota são traduzidos por `ProviderTimeout` e `ProviderError`. Quando o índice ou a
+chave não estão disponíveis, a aplicação lista o que falta em vez de quebrar.
+
+Os segredos chegam por `st.secrets` no Community Cloud e são repassados ao ambiente
+antes do primeiro `get_settings()` — assim `Settings` continua lendo só do ambiente
+e do `.env`, sem depender do Streamlit.
+
+### Exemplos de perguntas e respostas
+
+Respostas reais. As cinco primeiras vêm da avaliação de 2026-08-01
+([docs/evaluation.md](docs/evaluation.md)); as duas últimas foram executadas contra
+o índice versionado em 2026-08-02.
+
+| Pergunta | Resposta do agente | Fonte |
+|---|---|---|
+| Qual media type a API usa para notificar erros e em qual RFC ele se baseia? | A API utiliza o media type `application/problem+json`, baseando-se em um objeto descrito na especificação técnica RFC 7807. | p. 35 |
+| Quais são os headers obrigatórios em todas as requisições enviadas à API? | Os headers obrigatórios são `messageId`, `correlationId`, `tenantId` e `timestamp`. | p. 41, 9 |
+| Qual é o endpoint do Informe de Transação Iniciada para o arranjo Pix Automático? | `POST /api/v1/pix-automatico`. | p. 38 |
+| Se um único item do lote de transações da segregação estiver incorreto, o que acontece com o restante do lote? | Caso seja identificado algum erro em um ou mais itens, todo o lote será rejeitado, sendo necessária a correção dos dados e o envio de um novo lote. | p. 24 |
+| Como o PSP consegue retomar a leitura das mensagens exatamente de onde parou? | O PSP utiliza um token de posição enviado pela PP em cada resposta do long polling para continuar a leitura exatamente de onde parou. | p. 26 |
+| Quais são os três passos do envio do Informe de Segregação? | 1) informe de remessa da segregação iniciada, 2) informe(s) de lote de transações e 3) informe de finalização de remessa da segregação. | p. 21 |
+| Qual é a alíquota da CBS e do IBS definida para o ano de 2027? *(fora do escopo)* | Não encontrei essa informação no documento consultado. | — |
 
 ## API
 
@@ -394,7 +452,45 @@ O primeiro build falhou com `No matching distribution found for numpy==2.5.1`: a
 imagem estava fixada em `python:3.11-slim` e `numpy` 2.5.1 exige `>=3.12`. A base,
 o `requires-python` do `pyproject.toml` e o alvo do Ruff foram alinhados em 3.12.
 
-## Deploy na OCI
+## Deploy no Streamlit Community Cloud
+
+Plataforma escolhida para a exposição pública: não exige VM, rede, Docker nem
+certificado, e o índice já sobe versionado no repositório.
+
+1. Repositório público no GitHub, com `requirements.txt` e `storage/faiss/`
+   commitados. `.env` e `.streamlit/secrets.toml` continuam fora — estão no
+   `.gitignore`.
+2. Em [share.streamlit.io](https://share.streamlit.io), conectar a conta GitHub e
+   criar o app apontando `app.py` como arquivo principal.
+3. Em **Advanced settings**, escolher Python **3.12** ou **3.13**. Não use 3.11:
+   `numpy==2.5.1` não publica wheel para cp311.
+4. Em **Settings → Secrets**, adicionar:
+
+   ```toml
+   GOOGLE_API_KEY = "sua-chave-gemini"
+   ```
+
+   `DEMO_API_KEY` não é necessária: ela protege apenas a API HTTP.
+5. Aguardar o build e validar a URL pública (`https://<nome-do-app>.streamlit.app`).
+
+**Estado atual: não implantado.** A aplicação foi validada localmente — índice
+carregado com os 74 trechos, resposta correta com citação de página e recusa
+correta fora do escopo. Falta criar o app no painel e registrar aqui o link e o
+screenshot.
+
+**Link da aplicação:** _a preencher após o deploy._
+
+> **Atenção — a interface pública não tem autenticação.** Diferente da API, que
+> exige `X-API-Key`, o app Streamlit responde a qualquer visitante usando a sua
+> chave do Gemini. No free tier isso significa que a cota diária pode ser
+> consumida por terceiros e o app passar a exibir erro de provedor. Para uma
+> demonstração aberta e prolongada, considere restringir o acesso ou adicionar um
+> limite por sessão.
+
+## Deploy na OCI (alternativa)
+
+Caminho originalmente planejado, mantido como alternativa documentada para quem
+precisar de container, autenticação de API e controle da infraestrutura.
 
 O roteiro está em [deploy/oci/README.md](deploy/oci/README.md) e cobre validação
 do build ARM64, provisionamento da VM Ampere A1, rede e firewall, segredos, build
@@ -416,8 +512,9 @@ usados pela API. Demonstra uma pergunta respondível e uma fora do escopo.
 ## Estrutura
 
 ```text
+├── app.py                  # interface Streamlit (entrypoint do deploy)
 ├── data/                   # documento de referência
-├── deploy/oci/             # roteiro de implantação
+├── deploy/oci/             # roteiro de implantação alternativo
 ├── docs/                   # relatório de avaliação
 ├── notebooks/              # demonstração no Colab
 ├── src/
@@ -427,12 +524,15 @@ usados pela API. Demonstra uma pergunta respondível e uma fora do escopo.
 │   ├── providers.py        # clientes Gemini atrás de protocolos
 │   ├── ingest.py           # PDF → chunks → FAISS
 │   ├── rag.py              # recuperação e geração fundamentada
+│   ├── service.py          # composição índice + provedores (Streamlit e API)
 │   ├── schemas.py          # contratos Pydantic
 │   ├── evaluate.py         # avaliação reproduzível
 │   ├── check_models.py     # conferência dos modelos configurados
 │   └── main.py             # API FastAPI
-├── storage/faiss/          # índice gerado, não versionado
+├── storage/faiss/          # índice versionado, consumido pelo deploy
 ├── tests/                  # testes e casos de avaliação
+├── .streamlit/
+│   └── secrets.toml.example
 ├── compose.yaml
 ├── Dockerfile
 ├── Makefile
@@ -443,10 +543,17 @@ usados pela API. Demonstra uma pergunta respondível e uma fora do escopo.
 
 ## Segurança e limitações
 
-- Segredos ficam apenas em variáveis de ambiente. `.env` está em `.gitignore` e
-  `.dockerignore`; nada de chave entra na imagem ou nos logs.
-- O rate limiting é em memória e vale para uma única instância; múltiplas réplicas
-  exigiriam um contador compartilhado.
+- Segredos ficam apenas em variáveis de ambiente ou em `st.secrets`. `.env` e
+  `.streamlit/secrets.toml` estão em `.gitignore`; nada de chave entra na imagem,
+  no repositório ou nos logs.
+- **A interface Streamlit não tem autenticação nem rate limiting.** Os dois
+  existem apenas na API (`X-API-Key` e limitador por IP). Um app público consome a
+  cota da chave configurada conforme o uso de terceiros.
+- O rate limiting da API é em memória e vale para uma única instância; múltiplas
+  réplicas exigiriam um contador compartilhado.
+- O índice versionado carrega no repositório uma representação vetorizada do
+  documento, incluindo o texto dos trechos em `chunks.jsonl`. Confirme a
+  autorização de redistribuição antes de tornar o repositório público.
 - O contexto recuperado é tratado como dado, não como instrução: o prompt manda
   ignorar ordens embutidas no documento.
 - As fontes retornadas são validadas contra os trechos realmente recuperados.
@@ -468,18 +575,19 @@ usados pela API. Demonstra uma pergunta respondível e uma fora do escopo.
 
 ## O que falta para fechar o MVP
 
-1. **Fase 5 — uma corrida completa dos 12 casos.** A avaliação foi executada, os
-   defeitos que ela expôs foram corrigidos e `RETRIEVAL_K` foi ajustado, mas a
-   última corrida parou em 8 casos por cota diária de embeddings. Basta repetir
-   `python -m src.evaluate` num dia com cota disponível. O caso `d01` deve
-   continuar falhando: é a limitação de busca densa descrita acima.
-2. **Fase 8 — deploy na OCI.** Exige tenancy, credenciais e autorização para criar
-   recursos, que não existem neste ambiente (não há OCI CLI nem `~/.oci/config`).
-   O roteiro está pronto e a imagem `linux/arm64` já foi construída e validada
-   localmente.
+1. **Deploy no Streamlit Community Cloud.** O código está pronto e validado
+   localmente; falta criar o app no painel, configurar `GOOGLE_API_KEY` em Secrets
+   e registrar aqui o link público e o screenshot.
+2. **Uma corrida completa dos 12 casos de avaliação.** A avaliação foi executada,
+   os defeitos que ela expôs foram corrigidos e `RETRIEVAL_K` foi ajustado, mas a
+   última corrida parou por cota diária de embeddings — os 429 registrados em
+   `docs/evaluation.md` são o motivo do "reprovado" atual, não uma queda de
+   qualidade. Basta repetir `python -m src.evaluate` num dia com cota disponível.
+   O caso `d01` deve continuar falhando: é a limitação de busca densa descrita
+   acima.
 
-A **Fase 7** está concluída: imagem construída nas duas arquiteturas e container
-validado em execução.
+Concluídos: pipeline RAG com citação verificada, API HTTP, imagem Docker nas duas
+arquiteturas, interface Streamlit e o índice versionado que o deploy consome.
 
 ## Licença
 

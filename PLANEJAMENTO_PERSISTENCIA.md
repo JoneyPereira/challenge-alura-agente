@@ -1,222 +1,234 @@
 # Planejamento adicional — Persistência vetorial
 
-> Revisado em 31/07/2026.
+> Revisado em 02/08/2026. A revisão anterior (31/07/2026) descrevia um estado do
+> código que não existe: `LocalFaissStore`, `DocumentRepository`, `run_ingestion`,
+> `documents.json` e um fluxo de upload por PDF. Nada disso foi implementado. Este
+> documento foi corrigido para partir do código real e para levar em conta o pivô
+> de deploy para o Streamlit Community Cloud.
 
 ## 1. Objetivo
 
-Evoluir a persistência do Assistente RAG sem alterar o contrato funcional da API.
-O sistema deve sobreviver à recriação do container, suportar vários documentos
-no mesmo índice, evitar mistura de contexto entre documentos e permitir backup e
-reindexação controlados.
+Evoluir a persistência do Assistente RAG sem alterar o contrato funcional. O
+sistema deve suportar vários documentos sem misturar contexto entre eles,
+sobreviver à recriação do processo e permitir backup e reindexação controlados.
 
-Este plano trata de persistência de busca vetorial. O PDF original continua em
-armazenamento de arquivos ou de objetos; o banco vetorial não deve ser usado
-como substituto do arquivo original nem como banco transacional de status.
+Este plano trata **apenas** de persistência de busca vetorial. O PDF original
+continua em armazenamento de arquivos ou de objetos; o banco vetorial não deve ser
+usado como substituto do arquivo original nem como banco transacional de status.
 
 ## 2. Situação atual
 
-O projeto já persiste artefatos em volumes Docker, mas a busca é feita pelo
-`LocalFaissStore`:
+O índice vive em `src/vectorstore.py`, na classe `VectorIndex`:
 
 ```text
-PDF → chunks → embeddings → index.faiss + documents.json
-                                  └── disco local/volume Docker
+PDF → src/documents.py (load_pages + split_pages → list[Chunk])
+    → src/providers.py (GeminiEmbedder.embed_documents)
+    → storage/faiss/
+         ├── index.faiss     # faiss.IndexFlatIP, vetores normalizados (cosseno)
+         ├── chunks.jsonl    # chunk_id, text, page, source — um por linha
+         └── manifest.json   # hash do PDF, páginas, modelo, dimensão, parâmetros
 ```
 
-O upload de cada PDF possui um diretório próprio, com `source.pdf`,
-`status.json` e um índice FAISS isolado. Isso funciona para uma única instância,
-mas cria algumas limitações:
+Características do que já existe:
+
+- **Um único documento.** `DOCUMENT_PATH` aponta para um PDF e `INDEX_DIR` para um
+  índice. Não há upload, `documento_id`, diretório por documento nem status de
+  ingestão.
+- **Persistência sem pickle.** FAISS binário + JSON Lines + manifesto, em vez do
+  `save_local` do LangChain, que exigiria `allow_dangerous_deserialization=True`.
+- **Troca atômica.** `VectorIndex.save` grava em diretório temporário e substitui o
+  anterior por `os.replace`; uma falha de cota no meio da ingestão não deixa a
+  aplicação sem índice.
+- **Reindexação detectada por manifesto.** `Manifest.signature()` compara hash do
+  documento, `chunk_size`, `chunk_overlap`, modelo e dimensão do embedding.
+- **Índice versionado no repositório.** Desde o pivô para o Streamlit Cloud,
+  `storage/faiss/` é commitado: o deploy sobe já indexado e o boot é leitura de
+  arquivo, sem gastar cota de embeddings.
+- **Um núcleo, dois pontos de entrada.** `src/service.py:build_rag_service` carrega
+  o índice e os provedores; `app.py` (Streamlit) e `src/main.py` (API) consomem o
+  mesmo `RagService`.
+
+Limitações que motivam este plano:
 
 - o índice não é um serviço compartilhado entre processos ou réplicas;
-- metadados e textos dos chunks ficam acoplados ao artefato FAISS;
-- filtros por `documento_id`, versão ou modelo exigem carregar o índice correto;
-- backup e observabilidade dependem da cópia dos volumes;
-- uma evolução para busca híbrida ou reindexação gradual fica mais trabalhosa.
+- os textos e metadados dos chunks ficam acoplados ao artefato do índice;
+- não há filtro por documento — o isolamento hoje é "um índice, um documento";
+- backup depende de copiar o diretório (ou, hoje, do próprio Git);
+- busca híbrida e reindexação gradual ficam mais trabalhosas.
 
-## 3. Decisão recomendada
+## 3. Quando esta migração se justifica
 
-### Qdrant self-hosted como banco vetorial
+**Ela ainda não se justifica.** Para um único documento de 74 trechos, versionado
+no repositório, o FAISS em disco é estritamente melhor: zero infraestrutura, zero
+custo, zero latência de rede e nenhum serviço a manter no ar.
 
-Para este projeto, a recomendação é o **Qdrant**, executado como serviço Docker
-na mesma VM da OCI inicialmente.
+Os gatilhos que tornam este plano necessário:
 
-Motivos:
+| Gatilho | Por quê |
+|---|---|
+| Upload de PDFs pelo usuário (§13.1 de [PLANEJAMENTO.md](PLANEJAMENTO.md)) | Um índice por documento vira um diretório por documento; o filtro por `document_id` numa coleção única é mais simples de operar |
+| Mais de uma réplica da aplicação | Índice em disco local não é compartilhado |
+| Volume que não cabe em memória | `IndexFlatIP` carrega tudo; Qdrant tem `on_disk` e memmap |
+| Necessidade de busca híbrida | Filtro por payload e busca esparsa combinada |
+| Backup e restauração auditáveis | Snapshots de coleção em vez de cópia de diretório |
 
-1. É um mecanismo dedicado à busca vetorial, portanto a responsabilidade fica
-   clara e a migração do FAISS pode ser encapsulada atrás de uma nova
-   implementação de `VectorStore`.
-2. O payload permite armazenar o texto e os metadados do chunk e filtrar a busca
-   por `document_id`, modelo, versão da ingestão e outros campos.
-3. O armazenamento em disco/memmap e o volume persistente atendem à necessidade
-   de reiniciar o container sem perder os vetores.
-4. Uma única coleção para todos os documentos evita criar e gerenciar uma
-   coleção por upload; o filtro por documento mantém o isolamento lógico.
-5. A solução deixa espaço para busca híbrida, índices de payload e evolução para
-   maior volume sem reescrever a API.
+Enquanto nenhum desses gatilhos existir, adotar um banco vetorial adiciona um
+serviço para manter no ar sem resolver um problema real.
 
-Essa é uma decisão para o vetor, não para toda a persistência da aplicação. Na
-primeira etapa, `DocumentRepository` pode continuar armazenando `status.json` e
-os PDFs no volume existente. Se o sistema passar a ter usuários, permissões,
-auditoria ou múltiplas réplicas, deve-se adicionar PostgreSQL para os dados
-relacionais.
+## 4. Restrição de deploy que o pivô introduziu
 
-## 4. Comparação objetiva
+O plano original recomendava **Qdrant self-hosted na mesma VM da OCI**, como
+serviço do Compose. Isso pressupunha uma VM, que o projeto deixou de ter: o
+Streamlit Community Cloud roda um único processo Python a partir do repositório e
+**não permite executar um container adicional ao lado da aplicação**.
+
+Há três caminhos, e a escolha depende de onde a aplicação estiver hospedada:
+
+| Caminho | Onde o vetor mora | Implicação |
+|---|---|---|
+| **A. Manter FAISS** | `storage/faiss/`, versionado | Compatível com o deploy atual. Suficiente até um dos gatilhos da §3 aparecer |
+| **B. Qdrant gerenciado** | Qdrant Cloud (free tier de 1 GB) | Compatível com o Streamlit Cloud: só precisa de URL + API key nos secrets. Adiciona latência de rede por consulta e uma dependência externa |
+| **C. Qdrant self-hosted** | Container na mesma VM da API | Exige retomar o caminho OCI/Docker. Nesse cenário o Streamlit volta a ser cliente HTTP da API, como no plano de 31/07 |
+
+**Recomendação:** permanecer em **A** até que um gatilho apareça; então avaliar
+**B** se a aplicação continuar no Streamlit Cloud, e **C** se o deploy migrar para
+uma VM. A abstração da §7.1 é o que permite adiar essa decisão sem retrabalho —
+ela deve vir antes da escolha do banco, não depois.
+
+## 5. Comparação objetiva
 
 | Opção | Avaliação para este projeto | Decisão |
 |---|---|---|
-| **Qdrant** | Melhor equilíbrio entre busca vetorial, filtros por payload, persistência em disco e execução na OCI | **Recomendada** |
+| **FAISS em disco** | Simples, sem custo e sem serviço a operar. Não resolve compartilhamento entre réplicas nem filtro por documento | **Manter enquanto o escopo for um documento** |
+| **Qdrant** | Melhor equilíbrio entre busca vetorial, filtros por payload e persistência. Gerenciado no free tier, ou self-hosted numa VM | **Destino recomendado quando houver múltiplos documentos** |
 | PostgreSQL + pgvector | Excelente se já houver PostgreSQL ou se a prioridade for manter metadados e vetores no mesmo banco transacional | Alternativa estratégica |
-| Chroma persistente | Bom para protótipo local e desenvolvimento, mas adiciona menos valor que Qdrant para a evolução operacional planejada | Não usar como destino de produção |
-| FAISS em volume | Continua simples e barato para uma instância, mas não resolve a separação entre índice, metadados e serviço compartilhado | Manter apenas como fallback/legado |
+| Chroma persistente | Bom para protótipo local, mas adiciona menos valor que Qdrant para a evolução planejada | Não usar como destino de produção |
 
-Se a decisão futura for adotar **um único banco para documentos, status,
-permissões, auditoria e vetores**, a escolha deve ser reavaliada para
-PostgreSQL + pgvector. Essa alternativa reduz a quantidade de serviços, mas
-exige modelagem relacional, migrations, transações e uma camada de consulta SQL.
+Se a decisão futura for **um único banco para documentos, status, permissões,
+auditoria e vetores**, reavaliar para PostgreSQL + pgvector. Reduz a quantidade de
+serviços, mas exige modelagem relacional, migrations e transações.
 
-## 5. Arquitetura alvo
+## 6. Arquitetura alvo
 
-### Primeira etapa: Qdrant sem alterar o domínio da API
+### Primeira etapa: banco vetorial sem alterar o domínio
 
 ```text
-                       ┌─────────────────────┐
-                       │  DocumentRepository  │
-                       │ status.json + PDF    │
-                       └──────────┬──────────┘
+                       ┌──────────────────────┐
+                       │ armazenamento do PDF │
+                       │ arquivo ou Object St.│
+                       └──────────┬───────────┘
                                   │
-PDF → extração → chunks → Gemini Embeddings
+PDF → documents.py → Chunk[] → GeminiEmbedder
                                   │
                                   ▼
-                       ┌─────────────────────┐
-                       │       Qdrant        │
-                       │ vetores + payload   │
-                       └──────────┬──────────┘
+                       ┌──────────────────────┐
+                       │  VectorStoreProtocol │
+                       │  FAISS  ou  Qdrant   │
+                       └──────────┬───────────┘
                                   │
-Pergunta → embedding → filtro document_id → top-k → Gemini → fontes
+pergunta → embed_query → filtro document_id → top-k → Gemini → fontes
 ```
 
-O `api` e o worker de ingestão acessam Qdrant pela rede interna do Compose. A
-porta 6333 não deve ser publicada na internet. O volume do Qdrant deve ser
-persistente e incluído no plano de backup.
+`RagService` não muda de contrato: continua recebendo trechos com `chunk_id`,
+`page`, `text` e `source`, montando o contexto e validando as citações.
 
 ### Segunda etapa: PostgreSQL opcional
 
-Quando houver necessidade de persistência transacional, migrar:
-
-- `status.json` para a tabela `documents`;
-- controle de ingestões para `document_ingestions`;
-- auditoria de perguntas e respostas para `query_audits`, sem armazenar segredos;
-- usuários, permissões e escopos documentais para tabelas próprias.
-
-O PDF pode continuar em volume ou migrar para OCI Object Storage. O Qdrant
-permanece responsável pela recuperação semântica.
-
-## 6. Modelo de dados no Qdrant
-
-### Coleção
-
-Nome inicial: `rag_chunks_v1`.
-
-- distância: `Cosine`;
-- dimensão: descoberta a partir do primeiro embedding e registrada no manifesto;
-- armazenamento: volume persistente, com `on_disk` avaliado conforme o volume e
-  a memória da VM;
-- uma coleção para todos os documentos;
-- índice de payload para `document_id` e, se necessário, `tenant_id`;
-- nova coleção quando a dimensão ou o contrato do embedding for incompatível.
-
-### Ponto vetorial
-
-Cada chunk será um ponto com ID determinístico e terá o seguinte payload:
-
-```json
-{
-  "document_id": "uuid-do-documento-ou-default",
-  "document_sha256": "sha256-do-pdf",
-  "chunk_id": "hash-p004-c000",
-  "source": "manual.pdf",
-  "page": 4,
-  "content": "Texto integral do chunk",
-  "content_sha256": "sha256-do-texto",
-  "embedding_model": "gemini-embedding-2",
-  "ingestion_schema_version": 2,
-  "chunk_size": 1000,
-  "chunk_overlap": 150
-}
-```
-
-O ID deve ser derivado de `document_id`, `chunk_id`, modelo e versão da
-ingestão. Assim, uma reexecução é idempotente e não cria pontos duplicados.
-Antes de publicar uma nova versão de um documento, remover ou substituir todos
-os pontos filtrados por aquele `document_id`; a troca deve ocorrer somente após
-a nova ingestão terminar com sucesso.
-
-Para o documento padrão atual, usar um identificador lógico estável, como
-`default`, e aplicar o filtro correspondente quando a requisição não informar
-`documento_id`. Para uploads, o filtro deve ser obrigatório:
-
-```text
-documento_id informado → filtro document_id = UUID solicitado
-documento_id ausente    → filtro document_id = default
-```
-
-Isso evita que uma pergunta feita para um PDF recupere chunks de outro PDF.
+Somente quando houver necessidade transacional: tabelas `documents` (substituindo
+o status em arquivo), `document_ingestions` e `query_audits` — esta última sem
+armazenar segredos nem o texto completo do documento. O PDF pode migrar para
+Object Storage. O banco vetorial permanece responsável pela recuperação semântica.
 
 ## 7. Alterações previstas no código
 
-### 7.1. Abstração do armazenamento
+### 7.1. Abstração do armazenamento — o primeiro passo, e o único urgente
 
-Criar uma interface pequena, por exemplo `VectorStoreProtocol`, com operações
-necessárias ao domínio:
+Hoje `RagService.__init__` recebe um `VectorIndex` concreto (`src/rag.py`) e
+`build_rag_service` o carrega diretamente (`src/service.py`). O projeto já usa
+`Protocol` para os provedores de IA em `src/providers.py` — `Embedder` e
+`TextGenerator` —, e é exatamente esse padrão que deve ser aplicado ao índice:
 
-- `from_documents` ou `upsert_documents`;
-- `similarity_search(query, k, document_id)`;
-- `delete_document(document_id)`;
-- `healthcheck()`;
-- `count(document_id)`.
+```python
+@runtime_checkable
+class VectorStore(Protocol):
+    def search(self, query_vector, k: int, document_id: str | None = None
+               ) -> list[tuple[Chunk, float]]: ...
+    def upsert(self, chunks: list[Chunk], vectors, document_id: str) -> None: ...
+    def delete_document(self, document_id: str) -> None: ...
+    def count(self, document_id: str | None = None) -> int: ...
+    def healthcheck(self) -> bool: ...
+```
 
-Adaptar `RAGService` para depender dessa interface, e não de
-`LocalFaissStore`. Manter `LocalFaissStore` durante a migração para permitir
-rollback e testes unitários rápidos.
+`VectorIndex` já implementa `search` com uma assinatura próxima — falta o
+parâmetro de filtro, que na implementação FAISS pode ser ignorado enquanto houver
+um documento só. `RagService` passa a depender do protocolo, e os testes ganham um
+duplo em memória, como já ocorre com os provedores.
+
+Manter a implementação FAISS durante toda a migração: ela é o caminho de rollback
+e o duplo mais rápido para os testes.
 
 ### 7.2. Ingestão
 
-Alterar `run_ingestion` para:
+`ingest()` em `src/ingest.py` hoje: lê o PDF, gera embeddings, monta `VectorIndex`
+e chama `save()`. Com o protocolo, passa a:
 
-1. extrair e dividir o PDF como hoje;
-2. gerar embeddings em lotes;
-3. validar dimensão, finitude e quantidade dos vetores;
-4. criar a coleção se ela ainda não existir;
+1. extrair e dividir o PDF (sem mudança);
+2. gerar embeddings em lotes (sem mudança);
+3. validar dimensão, finitude e quantidade dos vetores (já existe);
+4. criar a coleção se ela não existir;
 5. publicar os pontos com upsert idempotente;
 6. validar a quantidade publicada;
-7. atualizar o status para `ready` somente depois da confirmação;
-8. registrar no manifesto o modelo, dimensão, versão do schema e contagem.
+7. registrar no manifesto modelo, dimensão, versão do schema e contagem.
 
-Se qualquer etapa falhar, o documento deve permanecer em `error` e os pontos
-parcialmente publicados devem ser removidos pelo `document_id`, sem afetar os
-demais documentos.
+A checagem de idempotência por `Manifest.signature()` continua válida e evita
+reindexar sem necessidade. Se qualquer etapa falhar, os pontos parcialmente
+publicados devem ser removidos pelo `document_id`, sem afetar os demais documentos
+— é o equivalente, no banco, da troca atômica que o FAISS faz hoje por diretório.
 
 ### 7.3. Consulta
 
-No carregamento da aplicação:
+Em `build_rag_service`:
 
-- validar a conectividade com Qdrant no `/health`;
-- verificar se a coleção existe e se sua dimensão corresponde ao modelo;
-- gerar o embedding da pergunta;
-- executar busca vetorial com filtro de `document_id`;
-- converter os payloads retornados em `langchain_core.documents.Document`;
-- preservar a validação atual de `chunk_id` e das fontes antes de responder.
+- validar a conectividade e a existência da coleção, acumulando o problema na
+  lista de `problemas` em vez de levantar exceção — é o comportamento atual e o
+  que permite ao `/health` e à tela do Streamlit relatarem o que falta;
+- verificar se a dimensão da coleção corresponde ao modelo configurado.
 
-O texto do payload é apenas o contexto recuperado. O arquivo original continua
-sendo a fonte de retenção e eventual reprocessamento.
+Em `RagService.retrieve`:
 
-## 8. Compose e configuração
+- gerar o embedding da pergunta (sem mudança);
+- executar a busca com filtro de `document_id`;
+- converter os payloads retornados em `Chunk`.
 
-Adicionar um serviço Qdrant ao `compose.yaml`, sem expor a porta publicamente:
+> Correção da revisão anterior: o texto dizia "converter os payloads em
+> `langchain_core.documents.Document`". O projeto não usa `Document` no caminho de
+> consulta — `src/rag.py` trabalha com a dataclass `Chunk` de `src/documents.py`, e
+> é para ela que os payloads devem ser convertidos.
+
+A validação de `chunk_id` contra os trechos realmente recuperados
+(`RagService._resolve_sources`) permanece intacta: é ela que impede uma citação
+inventada de virar fonte.
+
+## 8. Configuração
+
+No caminho **B** (Qdrant gerenciado), a configuração entra em `Settings`
+(`src/config.py`) e chega por `.env` local ou `st.secrets` no Streamlit Cloud:
+
+```dotenv
+VECTOR_STORE=qdrant
+QDRANT_URL=https://<cluster>.qdrant.io:6333
+QDRANT_API_KEY=<segredo>
+QDRANT_COLLECTION=rag_chunks_v1
+VECTOR_CONNECT_TIMEOUT_SECONDS=5
+VECTOR_QUERY_TIMEOUT_SECONDS=10
+```
+
+No caminho **C** (self-hosted), acrescentar o serviço ao `compose.yaml` sem expor
+a porta publicamente:
 
 ```yaml
 qdrant:
-  image: ${QDRANT_IMAGE}
+  image: ${QDRANT_IMAGE}          # versão fixada, nunca latest
   restart: unless-stopped
   volumes:
     - qdrant-storage:/qdrant/storage
@@ -227,133 +239,184 @@ volumes:
   qdrant-storage:
 ```
 
-O valor de `QDRANT_IMAGE` deve ser fixado em uma versão validada, e não em
-`latest`. A API e o worker devem receber configurações equivalentes a:
+Nos dois casos: `VECTOR_STORE=faiss` continua sendo o padrão e o caminho de
+rollback; o timeout do banco vetorial é separado do timeout do Gemini; e a
+aplicação continua devolvendo 503 (API) ou a lista de problemas na tela
+(Streamlit) quando o índice estiver indisponível.
 
-```dotenv
-VECTOR_STORE=qdrant
-QDRANT_URL=http://qdrant:6333
-QDRANT_COLLECTION=rag_chunks_v1
-QDRANT_API_KEY=<segredo-se-habilitado>
-VECTOR_CONNECT_TIMEOUT_SECONDS=5
-VECTOR_QUERY_TIMEOUT_SECONDS=10
+## 9. Modelo de dados no Qdrant
+
+### Coleção
+
+Nome inicial: `rag_chunks_v1`.
+
+- distância: `Cosine` — equivale ao `IndexFlatIP` com vetores normalizados de hoje;
+- dimensão: descoberta no primeiro embedding e registrada no manifesto
+  (`gemini-embedding-2` produziu 3072 na ingestão atual);
+- uma coleção para todos os documentos, com índice de payload em `document_id`;
+- nova coleção quando a dimensão ou o contrato do embedding for incompatível.
+
+### Ponto vetorial
+
+O payload espelha a dataclass `Chunk` mais os campos do `Manifest`:
+
+```json
+{
+  "document_id": "uuid-do-documento-ou-default",
+  "document_sha256": "c45ae4101fd140c76efb571810cc1eee67dcd525f7f15942401adfa065dda157",
+  "chunk_id": "03153733-manual-de-integracao-plataforma-p021-c000",
+  "source": "03153733-manual-de-integracao-plataforma-publica-de-split-payment-v1.pdf",
+  "page": 21,
+  "text": "Texto integral do trecho",
+  "embedding_model": "gemini-embedding-2",
+  "ingestion_schema_version": 1,
+  "chunk_size": 1000,
+  "chunk_overlap": 150
+}
 ```
 
-O serviço deve ter health check e a API deve continuar retornando `503` quando o
-índice vetorial estiver indisponível. O timeout do Qdrant deve ser separado do
-timeout do Gemini.
+Os nomes `chunk_id`, `text`, `page` e `source` são os de `Chunk.to_dict()`, para
+que a conversão payload ↔ `Chunk` seja direta e o `chunks.jsonl` continue
+utilizável como formato de exportação.
 
-## 9. Backup, recuperação e segurança
+O ID do ponto deve ser derivado de `document_id`, `chunk_id`, modelo e versão da
+ingestão — assim uma reexecução é idempotente e não duplica pontos. Antes de
+publicar uma nova versão de um documento, remover ou substituir todos os pontos
+daquele `document_id`, e só depois de a nova ingestão concluir.
 
-### Backup mínimo
+Para o documento atual, usar o identificador lógico `default`:
 
-- snapshot periódico da coleção Qdrant;
-- cópia do volume ou snapshot para OCI Object Storage;
+```text
+documento_id informado → filtro document_id = <uuid>
+documento_id ausente   → filtro document_id = default
+```
+
+O filtro é obrigatório em qualquer consulta. Uma busca sem filtro recuperaria
+trechos de outro PDF.
+
+## 10. Backup, recuperação e segurança
+
+### Backup
+
+- snapshot periódico da coleção;
+- cópia do snapshot para fora do ambiente de execução;
 - backup dos PDFs originais;
-- retenção definida por ambiente, com pelo menos uma cópia fora da VM;
-- teste trimestral de restauração, não apenas criação de backup.
+- retenção definida por ambiente, com pelo menos uma cópia externa;
+- teste periódico de **restauração**, não apenas de criação de backup.
 
-O volume persistente protege contra reinício do container, mas não contra perda
-da VM, corrupção ou exclusão acidental.
+Um volume persistente protege contra reinício do container, mas não contra perda
+do ambiente, corrupção ou exclusão acidental. No caminho B, confirmar a política
+de backup do provedor gerenciado antes de depender dela.
 
 ### Segurança
 
-- Qdrant acessível somente pela rede privada do Compose/VM;
-- API key do Qdrant em secret ou variável protegida;
+- no caminho C, Qdrant acessível apenas pela rede privada do Compose/VM;
+- no caminho B, API key em `st.secrets` ou variável de ambiente, nunca no código;
 - nunca registrar vetores, API keys ou texto completo de documentos em logs;
-- aplicar autorização antes de aceitar o `document_id` usado no filtro;
+- aplicar autorização antes de aceitar o `document_id` usado no filtro — caso
+  contrário o filtro vira um parâmetro de acesso controlado pelo cliente;
 - sanitizar e limitar payloads e tamanho de lote;
-- separar coleção/tenant ou aplicar filtro obrigatório quando houver dados de
-  clientes diferentes;
-- manter o PDF e o índice sujeitos à mesma política de retenção.
+- manter PDF e índice sujeitos à mesma política de retenção.
 
-## 10. Fases de implementação
+## 11. Fases de implementação
 
-### Fase 0 — Contratos e benchmark
+### Fase 0 — Contrato e baseline
 
-- definir a interface de `VectorStore`;
-- congelar o schema do payload e o identificador lógico do documento padrão;
-- medir a versão atual com o conjunto de avaliação;
-- registrar latência, memória, top-k e taxa de fontes corretas.
+- definir `VectorStoreProtocol` e adaptar `RagService` e `build_rag_service`;
+- congelar o schema do payload e o identificador do documento padrão;
+- medir a versão atual com `python -m src.evaluate` e registrar latência, top-k e
+  taxa de fontes corretas.
 
-**Saída:** contrato aprovado e baseline reproduzível.
+> A última corrida da avaliação ficou incompleta por cota diária de embeddings
+> (ver `docs/evaluation.md`). **O baseline precisa de uma corrida completa dos 12
+> casos antes de servir como referência de comparação** — sem isso não há como
+> distinguir uma regressão de recuperação de um artefato de cota.
 
-### Fase 1 — Serviço Qdrant local
+**Saída:** contrato aprovado, FAISS ainda como única implementação, baseline
+reproduzível.
 
-- adicionar Qdrant ao Compose;
-- criar volume persistente, health check e configuração;
-- criar coleção e índices de payload;
-- implementar adapter com upsert, busca filtrada, remoção e healthcheck;
-- adicionar testes de integração opt-in.
+### Fase 1 — Adapter do banco vetorial
 
-**Saída:** ingestão e consulta funcionando sem FAISS.
+- provisionar o Qdrant (cluster gerenciado no caminho B, serviço do Compose no C);
+- criar coleção e índice de payload em `document_id`;
+- implementar o adapter com upsert, busca filtrada, remoção e healthcheck;
+- adicionar testes de integração opt-in, desativados por padrão no CI.
 
-### Fase 2 — Migração sem indisponibilidade prolongada
+**Saída:** ingestão e consulta funcionando pelo adapter, com FAISS intacto.
 
-- executar FAISS e Qdrant em modo dual-write durante uma janela controlada;
-- comparar os top-k por pergunta;
+### Fase 2 — Migração com rollback
+
+- executar as duas implementações em dual-write durante uma janela controlada;
+- comparar os top-k por pergunta do conjunto de avaliação;
 - validar contagem, fontes e isolamento por documento;
-- trocar a leitura para Qdrant;
-- manter FAISS somente até concluir o rollback.
+- trocar a leitura via `VECTOR_STORE`;
+- manter FAISS até concluir o período de rollback.
 
-**Saída:** Qdrant como caminho principal e rollback documentado.
+**Saída:** banco vetorial como caminho principal e rollback por variável de
+ambiente.
 
-### Fase 3 — Produção na OCI
+### Fase 3 — Operação
 
-- fixar a imagem do Qdrant;
-- restringir a rede e configurar secret;
-- habilitar backup e retenção;
-- definir RPO/RTO e procedimento de restauração;
-- observar CPU, RAM, disco, latência e erros de timeout.
+- fixar a versão da imagem ou do cluster;
+- restringir a rede e configurar o segredo;
+- habilitar backup e retenção; definir RPO/RTO e o procedimento de restauração;
+- observar latência, erros de timeout e uso de disco.
 
 **Saída:** persistência operacional com evidência de restauração.
 
 ### Fase 4 — PostgreSQL, se necessário
 
-Executar somente quando houver necessidade de múltiplas réplicas, usuários,
-permissões, auditoria ou consistência transacional nos metadados. Não adicionar
-PostgreSQL apenas para substituir os arquivos do MVP sem uma necessidade clara.
+Somente quando houver múltiplas réplicas, usuários, permissões, auditoria ou
+consistência transacional nos metadados. Não adicionar PostgreSQL apenas para
+substituir arquivos sem uma necessidade clara.
 
-## 11. Critérios de aceite
+## 12. Critérios de aceite
 
-- reiniciar `api` e `qdrant` sem perder a capacidade de consultar documentos já
-  indexados;
-- publicar dois PDFs e confirmar que cada pergunta consulta somente o seu
+- reiniciar a aplicação sem perder a capacidade de consultar documentos indexados;
+- indexar dois PDFs e confirmar que cada pergunta consulta somente o seu
   `documento_id`;
 - reprocessar o mesmo PDF sem duplicar pontos;
-- falhar uma ingestão no meio e confirmar que ela não deixa o documento como
-  `ready` nem corrompe outro documento;
-- rejeitar coleção/modelo com dimensão incompatível;
-- recuperar a coleção a partir de um backup em um ambiente limpo;
-- preservar as fontes, páginas, trechos e recusas do contrato atual;
-- manter a avaliação do RAG dentro do baseline, com variação explicada quando
-  houver mudança de recuperação;
-- não deixar a porta do Qdrant exposta à internet.
+- interromper uma ingestão no meio e confirmar que ela não corrompe outro
+  documento nem publica um índice parcial;
+- rejeitar coleção com dimensão incompatível com o modelo configurado;
+- restaurar a coleção a partir de um backup em ambiente limpo;
+- preservar fontes, páginas, trechos e recusas do contrato atual;
+- manter a avaliação dentro do baseline, com variação explicada quando houver
+  mudança de recuperação;
+- no caminho C, não deixar a porta do Qdrant exposta à internet.
 
-## 12. Riscos e mitigação
+## 13. Riscos e mitigação
 
 | Risco | Mitigação |
 |---|---|
-| Qdrant e API na mesma VM formam um ponto único de falha | Backup fora da VM e procedimento de restauração; HA fica fora desta fase |
+| **Migrar sem necessidade real** | Gatilhos explícitos na §3; FAISS permanece o padrão até que um deles ocorra |
+| Streamlit Cloud não hospeda serviço adicional | Escolher entre banco gerenciado (B) ou retomar o caminho de VM (C); decidir só depois da abstração |
+| Serviço vetorial externo vira ponto único de falha | Healthcheck no start, mensagem clara na interface e rollback por `VECTOR_STORE=faiss` |
+| Latência de rede por consulta no caminho gerenciado | Medir contra o baseline antes de trocar a leitura; timeout separado do Gemini |
 | Mudança do modelo altera a dimensão do vetor | Manifesto, coleção versionada e reindexação blue-green |
-| Conteúdo duplicado após retry | IDs determinísticos, upsert idempotente e filtro de limpeza por documento |
-| Falha depois de publicar parte dos chunks | Estado `processing`, contagem de validação e rollback por `document_id` |
-| Filtro ausente mistura documentos | Adapter exige `document_id` ou usa explicitamente `default` |
-| Volume cresce sem controle | Cotas, retenção, métricas de disco e snapshots com política de expiração |
-| Dependência adicional aumenta a operação | Manter FAISS como fallback temporário e adicionar PostgreSQL somente por necessidade |
+| Conteúdo duplicado após retry | IDs determinísticos, upsert idempotente e limpeza por documento |
+| Falha depois de publicar parte dos chunks | Contagem de validação e rollback por `document_id` |
+| Filtro ausente mistura documentos | O adapter exige `document_id` ou usa explicitamente `default` |
+| Volume cresce sem controle | Cotas, retenção, métricas de disco e expiração de snapshots |
+| Baseline incompleto mascara regressão | Corrida completa dos 12 casos antes da Fase 1 |
+| Dependência adicional aumenta a operação | FAISS como fallback permanente; PostgreSQL só por necessidade |
 
-## 13. Conclusão
+## 14. Conclusão
 
-Implementar Qdrant como banco vetorial persistente é uma evolução adequada para
-o estado atual do projeto. O próximo incremento deve ser a abstração do
-`VectorStore`, seguida do adapter Qdrant e dos testes de isolamento e
-idempotência. A migração de status para PostgreSQL é uma decisão posterior,
-condicionada à necessidade de dados transacionais e múltiplas instâncias.
+O próximo incremento **não** é adotar Qdrant: é extrair `VectorStoreProtocol` e
+fazer `RagService` depender dele, replicando o padrão que `src/providers.py` já
+usa para os provedores de IA. Isso é barato, melhora os testes de imediato e adia
+a escolha do banco — que passou a depender de onde a aplicação estará hospedada.
 
-### Referências técnicas
+A adoção de um banco vetorial deve ser disparada por um dos gatilhos da §3,
+tipicamente o upload de PDFs pelo usuário. A migração de status para PostgreSQL é
+uma decisão posterior, condicionada à necessidade de dados transacionais e
+múltiplas instâncias.
+
+## 15. Referências técnicas
 
 - [Qdrant — Storage](https://qdrant.tech/documentation/manage-data/storage/)
 - [Qdrant — Filtering](https://qdrant.tech/documentation/search/filtering/)
 - [Qdrant — Collections](https://qdrant.tech/documentation/manage-data/collections/)
+- [Qdrant Cloud — free tier](https://qdrant.tech/documentation/cloud/)
 - [pgvector — documentação oficial](https://github.com/pgvector/pgvector)
-- [Chroma — PersistentClient](https://docs.trychroma.com/reference/python/client)
