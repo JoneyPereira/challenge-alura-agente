@@ -16,7 +16,7 @@ Há **dois pontos de entrada sobre o mesmo núcleo** (`src/service.py` → `RagS
 | Aplicação Streamlit | `app.py` | interface pública de chat — é o alvo do deploy |
 | API HTTP (FastAPI) | `src/main.py` | consumo programático, autenticado por `X-API-Key` |
 
-> Escopo: as Fases 1 a 8 de [PLANEJAMENTO.md](PLANEJAMENTO.md). Falta a Fase 9
+> Escopo: as Fases 1 a 8 de [PLANEJAMENTO.md](PLANEJAMENTO.md). A Fase 9
 > (deploy no Streamlit Cloud) e o upload de PDFs pelo usuário, que é pós-MVP.
 
 ## Documento utilizado
@@ -572,6 +572,45 @@ usados pela API. Demonstra uma pergunta respondível e uma fora do escopo.
   demonstração curta.
 - Instâncias OCI Always Free podem estar indisponíveis ou sujeitas às políticas de
   recuperação da Oracle.
+
+## Exemplos de respostas geradas pelo agente
+
+O agente responde exclusivamente com base no documento indexado (`03153733-manual-de-integracao-plataforma-publica-de-split-payment-v1.pdf`) e cita a página de origem de cada trecho utilizado. Quando a informação não está no texto, ele recusa a responder em vez de inventar.
+
+**Configuração utilizada:**
+- Resposta: `gemini-3.5-flash-lite`
+- Embeddings: `gemini-embedding-2`
+- Trechos recuperados por pergunta: 10
+
+---
+
+### Exemplo 1
+
+**Pergunta:** Quais são os três passos do envio do Informe de Segregação?
+
+**Resposta:**
+> O envio do Informe de Segregação à plataforma pública ocorre em três passos: 1- O informe de remessa da segregação iniciada, 2- O(s) informe(s) de lote de transações e 3- O informe de finalização de remessa da segregação.
+
+**Fonte citada:** Página 21 — seção *3.5. Informe de Segregação (transação financeira liquidada)*
+
+![Exemplo 1 - Três passos do Informe de Segregação](./docs/imagens/exemplo-1-informe-segregacao.png)
+
+---
+
+### Exemplo 2
+
+**Pergunta:** Em quais status HTTP a plataforma retorna o header Retry-After?
+
+**Resposta:**
+> A plataforma retorna o header Retry-After nos status HTTP 429 (Too Many Requests) e 503 (Service Unavailable).
+
+**Fontes citadas:** Páginas 36 e 37 — trechos sobre tratamento de erros e indisponibilidade da plataforma
+
+![Exemplo 2 - Status HTTP com header Retry-After](./docs/imagens/exemplo-2-retry-after.png)
+
+---
+
+Em ambos os casos, o agente recuperou os trechos relevantes (entre os 74 indexados no documento de 43 páginas) e apresentou a resposta junto com a referência exata de página, garantindo rastreabilidade da informação.
 
 ## O que falta para fechar o MVP
 
